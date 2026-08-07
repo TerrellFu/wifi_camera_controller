@@ -52,3 +52,12 @@ app.*.map.json
 /tools/e2e_chrome/node_modules/
 /tools/e2e_chrome/.chrome_profile/
 /tools/e2e_chrome/package-lock.json
+
+# Camera Bridge local probe / debug outputs
+tools/camera_bridge/*.log
+tools/camera_bridge/*.log.err
+tools/camera_bridge/pktmon*.txt
+tools/camera_bridge/probe_*.txt
+tools/camera_bridge/thumb_probe*
+tools/camera_bridge/thumb_result.txt
+tools/camera_bridge/bench_out/
