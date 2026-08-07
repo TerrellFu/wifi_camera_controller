@@ -28,6 +28,7 @@ migrate_working_dir/
 **/ios/Flutter/.last_build_id
 .dart_tool/
 .flutter-plugins-dependencies
+**/bench_out/
 .pub-cache/
 .pub/
 /build/
@@ -43,3 +44,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Web Media Bridge — downloaded MediaMTX binary
+/tools/media_bridge/bin/
+
+# Chrome Phone Shell E2E automation
+/tools/e2e_chrome/node_modules/
+/tools/e2e_chrome/.chrome_profile/
+/tools/e2e_chrome/package-lock.json

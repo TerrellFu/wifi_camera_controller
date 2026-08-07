@@ -1,5 +1,12 @@
+import 'dart:async';
+
+import '../data/mock_video_catalog.dart';
+import '../data/playback_memory_cache.dart';
+import '../models/adjust_direction.dart';
 import '../models/camera_model.dart';
+import '../models/camera_status.dart';
 import '../models/setting_model.dart';
+import '../models/video_download.dart';
 import '../models/video_model.dart';
 import 'camera_service.dart';
 
@@ -19,6 +26,13 @@ class MockCameraService implements CameraService {
   int _panX = 0;
   int _panY = 0;
   double _zoom = 1.0;
+  String? _lastAdjustParam;
+  bool _continuousActive = false;
+
+  /// Test hook — invoked once per [exitWindowAdjust] call.
+  void Function()? onExitWindowAdjust;
+
+  static const int _kbPerGb = 1024 * 1024;
 
   List<SettingModel> _settings = const [
     SettingModel(
@@ -57,78 +71,7 @@ class MockCameraService implements CameraService {
     ),
   ];
 
-  static const List<VideoFolder> _videos = [
-    VideoFolder(
-      date: '2026-07-28',
-      videos: [
-        VideoFile(
-          id: 'vid-001',
-          name: 'VID001',
-          duration: Duration(seconds: 12),
-          resolution: '4K',
-          frameRate: '60FPS',
-          size: 48000000,
-          remotePath: '/DCIM/2026-07-28/VID001.MP4',
-          thumbnail: 'placeholder_1',
-          downloaded: false,
-          date: '2026-07-28',
-        ),
-        VideoFile(
-          id: 'vid-002',
-          name: 'VID002',
-          duration: Duration(minutes: 1, seconds: 42),
-          resolution: '4K',
-          frameRate: '60FPS',
-          size: 210000000,
-          remotePath: '/DCIM/2026-07-28/VID002.MP4',
-          thumbnail: 'placeholder_2',
-          downloaded: false,
-          date: '2026-07-28',
-        ),
-        VideoFile(
-          id: 'vid-003',
-          name: 'VID003',
-          duration: Duration(minutes: 3, seconds: 8),
-          resolution: '4K',
-          frameRate: '30FPS',
-          size: 320000000,
-          remotePath: '/DCIM/2026-07-28/VID003.MP4',
-          thumbnail: 'placeholder_3',
-          downloaded: false,
-          date: '2026-07-28',
-        ),
-      ],
-    ),
-    VideoFolder(
-      date: '2026-07-27',
-      videos: [
-        VideoFile(
-          id: 'vid-004',
-          name: 'VID004',
-          duration: Duration(seconds: 58),
-          resolution: '1080P',
-          frameRate: '60FPS',
-          size: 90000000,
-          remotePath: '/DCIM/2026-07-27/VID004.MP4',
-          thumbnail: 'placeholder_4',
-          downloaded: false,
-          date: '2026-07-27',
-        ),
-        VideoFile(
-          id: 'vid-005',
-          name: 'VID005',
-          duration: Duration(minutes: 4, seconds: 21),
-          resolution: '4K',
-          frameRate: '60FPS',
-          size: 510000000,
-          remotePath: '/DCIM/2026-07-27/VID005.MP4',
-          thumbnail: 'placeholder_5',
-          downloaded: false,
-          date: '2026-07-27',
-        ),
-      ],
-    ),
-  ];
+  static const List<VideoFolder> _videos = MockVideoCatalog.folders;
 
   @override
   Future<bool> connect() async {
@@ -142,6 +85,8 @@ class MockCameraService implements CameraService {
   @override
   Future<void> disconnect() async {
     await Future<void>.delayed(const Duration(milliseconds: 200));
+    PlaybackMemoryCache.clear();
+    _downloads.clear();
     _camera = _camera.copyWith(
       connectionStatus: CameraConnectionStatus.disconnected,
     );
@@ -155,9 +100,143 @@ class MockCameraService implements CameraService {
   }
 
   @override
-  Future<List<VideoFolder>> getVideos() async {
+  Future<CameraStatus?> getCameraStatus() async {
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    if (!_camera.isConnected) return null;
+    return const CameraStatus(
+      brand: 'Mock',
+      model: 'Camera',
+      fwVersion: 'MOCK:1.0',
+      batteryLevel: 4,
+      // Camera protocol uses KB.
+      totalStorage: 64 * _kbPerGb,
+      freeStorage: 32 * _kbPerGb,
+      usbConnected: 0,
+      chargingStatus: 0,
+    );
+  }
+
+  @override
+  Future<void> enterPlayback() async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+  }
+
+  @override
+  Future<void> exitPlayback() async {
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+  }
+
+  @override
+  Future<List<VideoFolder>> getPlaybackIndex({
+    int? offset,
+    int? limit,
+    double? viewportWidth,
+    double? viewportHeight,
+  }) async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    return _sliceVideos(
+      offset: offset,
+      limit: limit ??
+          ((viewportWidth != null && viewportHeight != null) ? 15 : null),
+    );
+  }
+
+  @override
+  Future<List<VideoFolder>> getVideos({
+    int? limit,
+    double? viewportWidth,
+    double? viewportHeight,
+  }) async {
     await Future<void>.delayed(const Duration(milliseconds: 150));
-    return List<VideoFolder>.unmodifiable(_videos);
+    return _sliceVideos(
+      limit: limit ??
+          ((viewportWidth != null && viewportHeight != null) ? 15 : null),
+    );
+  }
+
+  List<VideoFolder> _sliceVideos({int? offset, int? limit}) {
+    final start = offset ?? 0;
+    if (limit == null || limit <= 0) {
+      if (start <= 0) return List<VideoFolder>.unmodifiable(_videos);
+    }
+    var skip = start;
+    var remaining = limit ?? 1 << 30;
+    final out = <VideoFolder>[];
+    for (final folder in _videos) {
+      if (remaining <= 0) break;
+      final videos = folder.videos;
+      if (skip >= videos.length) {
+        skip -= videos.length;
+        continue;
+      }
+      final slice = videos.skip(skip).take(remaining).toList();
+      skip = 0;
+      if (slice.isEmpty) continue;
+      out.add(VideoFolder(date: folder.date, videos: slice));
+      remaining -= slice.length;
+    }
+    return out;
+  }
+
+  @override
+  Future<String?> getVideoThumbnail(String remotePath) async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    return null;
+  }
+
+  @override
+  Future<VideoCellMedia?> getVideoCellMedia(String remotePath) async {
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    // Tiny 1x1 JPEG so progressive reveal can paint in mock mode.
+    const pixel =
+        '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkS'
+        'Ew8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJ'
+        'CQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy'
+        'MjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAA'
+        'AAAAAAAAAv/EABQBAQAAAAAAAAAAAAAAAAAAAAD/xAAUEAEAAAAAAAAAAAAAAAAA'
+        'AAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AfwD/2Q==';
+    final hash = remotePath.hashCode.abs();
+    return VideoCellMedia(
+      thumbnailBase64: pixel,
+      durationSec: 12 + (hash % 180),
+      resolution: '1920x1080',
+      size: 1 << 20,
+    );
+  }
+
+  final Map<String, _MockDownload> _downloads = {};
+
+  @override
+  Future<VideoDownloadStatus> startVideoDownload(String remotePath) async {
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    final existing = _downloads[remotePath];
+    if (existing != null && !existing.failed) {
+      return existing.toStatus();
+    }
+    final job = _MockDownload(
+      jobId: 'mock_${_downloads.length}',
+      remotePath: remotePath,
+      total: 2 * 1024 * 1024,
+      startedAt: DateTime.now(),
+    );
+    _downloads[remotePath] = job;
+    unawaited(job.run());
+    return job.toStatus();
+  }
+
+  @override
+  Future<VideoDownloadStatus> getVideoDownloadStatus(String jobId) async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    for (final job in _downloads.values) {
+      if (job.jobId == jobId) return job.toStatus();
+    }
+    throw StateError('Unknown job_id');
+  }
+
+  @override
+  Future<void> deleteVideo(String remotePath) async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    _downloads.remove(remotePath);
   }
 
   @override
@@ -181,33 +260,48 @@ class MockCameraService implements CameraService {
   }
 
   @override
-  Future<void> stopRecord() async {
+  Future<String?> stopRecord() async {
     await Future<void>.delayed(const Duration(milliseconds: 150));
     _recording = false;
+    return r'C:\VIDEOS\MOCK\SHOT0001.MP4';
   }
 
   @override
-  Future<void> moveUp() async {
+  Future<void> adjustStep(AdjustDirection direction) async {
     await Future<void>.delayed(const Duration(milliseconds: 40));
-    _panY = (_panY - 5).clamp(-50, 50);
+    _lastAdjustParam = direction.stepParam;
+    switch (direction) {
+      case AdjustDirection.left:
+        _panX = (_panX - 5).clamp(-50, 50);
+      case AdjustDirection.right:
+        _panX = (_panX + 5).clamp(-50, 50);
+      case AdjustDirection.up:
+        _panY = (_panY - 5).clamp(-50, 50);
+      case AdjustDirection.down:
+        _panY = (_panY + 5).clamp(-50, 50);
+    }
   }
 
   @override
-  Future<void> moveDown() async {
+  Future<void> adjustContinuousStart(AdjustDirection direction) async {
     await Future<void>.delayed(const Duration(milliseconds: 40));
-    _panY = (_panY + 5).clamp(-50, 50);
+    _lastAdjustParam = direction.continuousParam;
+    _continuousActive = true;
   }
 
   @override
-  Future<void> moveLeft() async {
+  Future<void> adjustContinuousStop() async {
     await Future<void>.delayed(const Duration(milliseconds: 40));
-    _panX = (_panX - 5).clamp(-50, 50);
+    _lastAdjustParam = 'Adjust_Continuous:Stop';
+    _continuousActive = false;
   }
 
   @override
-  Future<void> moveRight() async {
-    await Future<void>.delayed(const Duration(milliseconds: 40));
-    _panX = (_panX + 5).clamp(-50, 50);
+  Future<void> exitWindowAdjust() async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    _lastAdjustParam = 'Exit_Adjust:';
+    _continuousActive = false;
+    onExitWindowAdjust?.call();
   }
 
   @override
@@ -230,4 +324,49 @@ class MockCameraService implements CameraService {
   int get panY => _panY;
 
   double get zoom => _zoom;
+
+  String? get lastAdjustParam => _lastAdjustParam;
+
+  bool get continuousAdjustActive => _continuousActive;
+}
+
+class _MockDownload {
+  _MockDownload({
+    required this.jobId,
+    required this.remotePath,
+    required this.total,
+    required this.startedAt,
+  });
+
+  final String jobId;
+  final String remotePath;
+  final int total;
+  final DateTime startedAt;
+  var received = 0;
+  var done = false;
+  var failed = false;
+
+  Future<void> run() async {
+    const step = 256 * 1024;
+    while (received < total) {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      received = (received + step).clamp(0, total);
+    }
+    done = true;
+  }
+
+  VideoDownloadStatus toStatus() {
+    final elapsed = DateTime.now().difference(startedAt).inMilliseconds;
+    return VideoDownloadStatus(
+      jobId: jobId,
+      remotePath: remotePath,
+      received: received,
+      total: total,
+      elapsedMs: elapsed,
+      progress: total <= 0 ? 0 : (received / total).clamp(0.0, 1.0),
+      done: done,
+      failed: failed,
+      playUrl: done ? 'https://example.com/mock.mp4' : null,
+    );
+  }
 }

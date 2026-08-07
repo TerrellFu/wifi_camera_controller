@@ -1,18 +1,27 @@
 import 'package:flutter/material.dart';
 
 import '../app/theme.dart';
-import '../models/camera_model.dart';
+import '../models/camera_status.dart';
 
+/// Status grid for Home. Pass [status] from repository; null → Camera Offline.
 class CameraStatusCard extends StatelessWidget {
   const CameraStatusCard({
     super.key,
-    required this.camera,
+    required this.status,
+    this.wifiSignal = '--',
+    this.temperatureLabel = '--',
   });
 
-  final CameraModel camera;
+  final CameraStatus? status;
+  final String wifiSignal;
+  final String temperatureLabel;
 
   @override
   Widget build(BuildContext context) {
+    final offline = status == null;
+    final battery = offline ? 'Camera Offline' : status!.batteryLabel;
+    final storage = offline ? 'Camera Offline' : status!.storageLabel;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
@@ -28,16 +37,18 @@ class CameraStatusCard extends StatelessWidget {
               Expanded(
                 child: _StatusCell(
                   label: 'Battery',
-                  value: '${camera.battery}%',
+                  value: battery,
                   icon: Icons.battery_full,
+                  emphasize: offline,
                 ),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: _StatusCell(
                   label: 'Storage',
-                  value: camera.storage,
+                  value: storage,
                   icon: Icons.sd_card_outlined,
+                  emphasize: offline,
                 ),
               ),
             ],
@@ -48,7 +59,7 @@ class CameraStatusCard extends StatelessWidget {
               Expanded(
                 child: _StatusCell(
                   label: 'WiFi',
-                  value: camera.wifiSignal,
+                  value: wifiSignal,
                   icon: Icons.wifi,
                 ),
               ),
@@ -56,7 +67,7 @@ class CameraStatusCard extends StatelessWidget {
               Expanded(
                 child: _StatusCell(
                   label: 'Temperature',
-                  value: '${camera.temperature}°C',
+                  value: temperatureLabel,
                   icon: Icons.thermostat_outlined,
                 ),
               ),
@@ -73,11 +84,13 @@ class _StatusCell extends StatelessWidget {
     required this.label,
     required this.value,
     required this.icon,
+    this.emphasize = false,
   });
 
   final String label;
   final String value;
   final IconData icon;
+  final bool emphasize;
 
   @override
   Widget build(BuildContext context) {
@@ -109,14 +122,22 @@ class _StatusCell extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: AppColors.textPrimary,
-              fontWeight: FontWeight.w700,
-              fontSize: 16,
+          SizedBox(
+            width: double.infinity,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  color:
+                      emphasize ? AppColors.disconnected : AppColors.textPrimary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: emphasize ? 13 : 16,
+                ),
+              ),
             ),
           ),
         ],

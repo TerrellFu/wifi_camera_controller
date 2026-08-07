@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_dependencies.dart';
 import '../../app/theme.dart';
+import '../../config/camera_config.dart';
 import '../../models/camera_model.dart';
 import '../../widgets/control_button.dart';
 import '../../widgets/page_scroll.dart';
@@ -16,6 +17,7 @@ class ConnectPage extends StatefulWidget {
 class _ConnectPageState extends State<ConnectPage> {
   CameraModel? _camera;
   CameraConnectionStatus _status = CameraConnectionStatus.disconnected;
+  String? _errorMessage;
   bool _loading = true;
   bool _busy = false;
 
@@ -27,6 +29,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> _refresh() async {
     final camera = await AppDependencies.camera.getStatus();
+    await AppDependencies.statusManager.syncWithSession();
     if (!mounted) return;
     setState(() {
       _camera = camera;
@@ -39,32 +42,40 @@ class _ConnectPageState extends State<ConnectPage> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _status = CameraConnectionStatus.searching;
+      _errorMessage = null;
+      _status = CameraConnectionStatus.connecting;
     });
+    AppDependencies.statusManager.setConnecting();
 
     try {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (!mounted) return;
-      setState(() => _status = CameraConnectionStatus.connecting);
-
-      await Future<void>.delayed(const Duration(milliseconds: 500));
       final ok = await AppDependencies.camera.connect();
       if (!mounted) return;
 
       if (!ok) {
-        setState(() => _status = CameraConnectionStatus.error);
+        AppDependencies.statusManager.setError('Connect failed');
+        setState(() {
+          _status = CameraConnectionStatus.error;
+          _errorMessage = 'Connect failed';
+        });
         return;
       }
 
+      await AppDependencies.statusManager.startMonitoring();
       final camera = await AppDependencies.camera.getStatus();
       if (!mounted) return;
       setState(() {
         _camera = camera;
         _status = CameraConnectionStatus.connected;
+        _errorMessage = null;
       });
-    } catch (_) {
+    } catch (error) {
+      final message = error.toString().replaceFirst('Bad state: ', '');
+      AppDependencies.statusManager.setError(message);
       if (!mounted) return;
-      setState(() => _status = CameraConnectionStatus.error);
+      setState(() {
+        _status = CameraConnectionStatus.error;
+        _errorMessage = message;
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -72,10 +83,21 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Future<void> _disconnect() async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _errorMessage = null;
+    });
     try {
       await AppDependencies.camera.disconnect();
+      AppDependencies.statusManager.stopMonitoring();
       await _refresh();
+    } catch (error) {
+      AppDependencies.statusManager.setError(error.toString());
+      if (!mounted) return;
+      setState(() {
+        _status = CameraConnectionStatus.error;
+        _errorMessage = error.toString();
+      });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -115,6 +137,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final camera = _camera;
     final inProgress = _status == CameraConnectionStatus.searching ||
         _status == CameraConnectionStatus.connecting;
+    final connected = _status == CameraConnectionStatus.connected;
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -166,7 +189,7 @@ class _ConnectPageState extends State<ConnectPage> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            camera.ip,
+                            CameraConfig.commandIp,
                             style: const TextStyle(
                               color: AppColors.textPrimary,
                               fontWeight: FontWeight.w600,
@@ -202,25 +225,27 @@ class _ConnectPageState extends State<ConnectPage> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 20),
-                          ControlButton(
-                            label: 'Connect',
-                            icon: Icons.link,
-                            onPressed: _status ==
-                                        CameraConnectionStatus.connected ||
-                                    _busy
-                                ? null
-                                : _connectFlow,
-                          ),
-                          if (_status == CameraConnectionStatus.connected) ...[
+                          if (_errorMessage != null) ...[
                             const SizedBox(height: 10),
-                            ControlButton(
-                              label: 'Disconnect',
-                              icon: Icons.link_off,
-                              style: ControlButtonStyle.secondary,
-                              onPressed: _busy ? null : _disconnect,
+                            Text(
+                              _errorMessage!,
+                              style: const TextStyle(
+                                color: AppColors.disconnected,
+                                fontSize: 13,
+                              ),
                             ),
                           ],
+                          const SizedBox(height: 20),
+                          ControlButton(
+                            label: connected ? 'Disconnect' : 'Connect',
+                            icon: connected ? Icons.link_off : Icons.link,
+                            style: connected
+                                ? ControlButtonStyle.secondary
+                                : ControlButtonStyle.primary,
+                            onPressed: _busy
+                                ? null
+                                : (connected ? _disconnect : _connectFlow),
+                          ),
                         ],
                       ),
                     ),

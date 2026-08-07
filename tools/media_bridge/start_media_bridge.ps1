@@ -1,0 +1,187 @@
+# Start Web Media Bridge (MediaMTX RTSP→WebRTC + status :8090)
+# Usage (from repo):
+#   powershell -ExecutionPolicy Bypass -File tools\media_bridge\start_media_bridge.ps1
+
+[CmdletBinding()]
+param(
+    [switch]$NoDownload
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+$configPath = Join-Path $Root 'media_bridge_config.yml'
+if (-not (Test-Path $configPath)) {
+    throw "Missing config: $configPath"
+}
+
+# Lightweight YAML key reader (no external module).
+function Get-YamlValue([string]$Text, [string]$Key, [string]$Default = '') {
+    if ($Text -match "(?m)^\s*$([regex]::Escape($Key))\s*:\s*`"([^`"]+)`"") {
+        return $Matches[1]
+    }
+    if ($Text -match "(?m)^\s*$([regex]::Escape($Key))\s*:\s*'([^']+)'") {
+        return $Matches[1]
+    }
+    if ($Text -match "(?m)^\s*$([regex]::Escape($Key))\s*:\s*(\S+)") {
+        return $Matches[1]
+    }
+    return $Default
+}
+
+$yaml = Get-Content -LiteralPath $configPath -Raw
+$rtspUrl = Get-YamlValue $yaml 'rtsp_url' 'rtsp://192.168.42.1/live'
+$rtspTransport = Get-YamlValue $yaml 'rtsp_transport' 'tcp'
+$hostAddr = Get-YamlValue $yaml 'host' '127.0.0.1'
+if ($hostAddr -eq 'localhost') { $hostAddr = '127.0.0.1' }
+$statusPort = [int](Get-YamlValue $yaml 'status_port' '8090')
+$webrtcPort = [int](Get-YamlValue $yaml 'webrtc_port' '8889')
+$pathName = Get-YamlValue $yaml 'path' 'live'
+$mtxVersion = Get-YamlValue $yaml 'version' '1.12.2'
+$apiPort = [int](Get-YamlValue $yaml 'api_port' '9997')
+
+Write-Host '=== Web Media Bridge ===' -ForegroundColor Cyan
+Write-Host "RTSP input : $rtspUrl ($rtspTransport)"
+Write-Host "WebRTC     : http://127.0.0.1`:$webrtcPort/$pathName"
+Write-Host "Player     : http://localhost`:$statusPort/live"
+Write-Host "Status     : http://localhost`:$statusPort/status"
+
+# Generate mediamtx.yml from config
+$mtxYml = @"
+logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: :${apiPort}
+
+rtsp: no
+rtmp: no
+hls: no
+srt: no
+
+webrtc: yes
+webrtcAddress: :${webrtcPort}
+webrtcEncryption: no
+webrtcAllowOrigin: '*'
+# Bind ICE to loopback IPv4 only. "localhost" hostnames in candidates break Chrome ICE.
+webrtcLocalUDPAddress: 127.0.0.1:8189
+webrtcLocalTCPAddress: 127.0.0.1:8189
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: [127.0.0.1]
+
+paths:
+  ${pathName}:
+    source: ${rtspUrl}
+    rtspTransport: ${rtspTransport}
+    # Keep RTSP hot so Live View first frame is not waiting on on-demand pull.
+    sourceOnDemand: no
+"@
+$mtxYmlPath = Join-Path $Root 'mediamtx.yml'
+Set-Content -LiteralPath $mtxYmlPath -Value $mtxYml -Encoding UTF8
+
+$binDir = Join-Path $Root 'bin'
+New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+$mtxExe = Join-Path $binDir 'mediamtx.exe'
+
+if (-not (Test-Path $mtxExe)) {
+    if ($NoDownload) {
+        throw "mediamtx.exe not found at $mtxExe (run without -NoDownload once)"
+    }
+    $zipName = "mediamtx_v${mtxVersion}_windows_amd64.zip"
+    $url = "https://github.com/bluenviron/mediamtx/releases/download/v$mtxVersion/$zipName"
+    $zipPath = Join-Path $binDir $zipName
+    Write-Host "Downloading MediaMTX $mtxVersion ..." -ForegroundColor Yellow
+    Write-Host $url -ForegroundColor DarkGray
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & curl.exe -L --retry 3 --connect-timeout 30 -o $zipPath $url
+        if ($LASTEXITCODE -ne 0) {
+            throw "curl failed with exit code $LASTEXITCODE"
+        }
+    }
+    else {
+        Invoke-WebRequest -Uri $url -OutFile $zipPath
+    }
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $binDir -Force
+    if (-not (Test-Path $mtxExe)) {
+        throw "Download finished but mediamtx.exe missing under $binDir"
+    }
+    Write-Host 'MediaMTX ready.' -ForegroundColor Green
+}
+
+function Test-PortListen([int]$Port) {
+    return $null -ne (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1)
+}
+
+# Stop previous bridge instances we own (best-effort)
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -and ($_.CommandLine -like '*mediamtx.exe*' -or $_.CommandLine -like '*status_server.ps1*') } |
+    ForEach-Object {
+        try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+    }
+Start-Sleep -Seconds 1
+
+# Start MediaMTX
+$mtxArgs = @($mtxYmlPath)
+Write-Host 'Starting MediaMTX...' -ForegroundColor Yellow
+Start-Process -FilePath $mtxExe -ArgumentList $mtxArgs -WorkingDirectory $binDir -WindowStyle Minimized
+
+# Wait for WebRTC port
+$deadline = (Get-Date).AddSeconds(20)
+while ((Get-Date) -lt $deadline) {
+    if (Test-PortListen -Port $webrtcPort) { break }
+    Start-Sleep -Milliseconds 400
+}
+if (-not (Test-PortListen -Port $webrtcPort)) {
+    Write-Host "WARNING: WebRTC port $webrtcPort not listening yet." -ForegroundColor Yellow
+}
+
+# Start status server
+$statusScript = Join-Path $Root 'status_server.ps1'
+Write-Host 'Starting status server...' -ForegroundColor Yellow
+Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', $statusScript,
+    '-HostAddress', $hostAddr,
+    '-StatusPort', "$statusPort",
+    '-WebRtcPort', "$webrtcPort",
+    '-ApiPort', "$apiPort",
+    '-PathName', $pathName,
+    '-RtspUrl', $rtspUrl,
+    '-RtspTransport', $rtspTransport
+) -WindowStyle Minimized
+
+Start-Sleep -Seconds 1
+try {
+    $st = Invoke-RestMethod -Uri "http://$hostAddr`:$statusPort/status" -TimeoutSec 2
+    Write-Host ("Status OK: status={0} available={1}" -f $st.status, $st.available) -ForegroundColor Green
+}
+catch {
+    Write-Host "Status server not reachable yet: $($_.Exception.Message)" -ForegroundColor Yellow
+}
+
+# Warm RTSP pull so the first Live View is not cold-start.
+Write-Host 'Warming RTSP path...' -ForegroundColor Yellow
+$warmDeadline = (Get-Date).AddSeconds(12)
+while ((Get-Date) -lt $warmDeadline) {
+    try {
+        $pathInfo = Invoke-RestMethod -Uri "http://$hostAddr`:$apiPort/v3/paths/get/$pathName" -TimeoutSec 1
+        if ($pathInfo.ready -eq $true) {
+            Write-Host 'RTSP path ready.' -ForegroundColor Green
+            break
+        }
+    }
+    catch {
+        # path may not exist yet
+    }
+    Start-Sleep -Milliseconds 400
+}
+
+Write-Host ''
+Write-Host 'Media Bridge started.' -ForegroundColor Green
+Write-Host "  Status : http://$hostAddr`:$statusPort/status"
+Write-Host "  WebRTC : http://$hostAddr`:$webrtcPort/$pathName"
+Write-Host 'Keep these windows open, then: flutter run -d chrome'
+Write-Host 'Enter Live View in the Web Phone Shell.'

@@ -1,5 +1,8 @@
+import '../models/adjust_direction.dart';
 import '../models/camera_model.dart';
+import '../models/camera_status.dart';
 import '../models/setting_model.dart';
+import '../models/video_download.dart';
 import '../models/video_model.dart';
 import '../services/camera_service.dart';
 
@@ -30,7 +33,50 @@ class CameraRepository {
 
   Future<CameraModel> getStatus() => _service.getStatus();
 
-  Future<List<VideoFolder>> getVideos() => _service.getVideos();
+  Future<CameraStatus?> getCameraStatus() => _service.getCameraStatus();
+
+  Future<void> enterPlayback() => _service.enterPlayback();
+
+  Future<void> exitPlayback() => _service.exitPlayback();
+
+  Future<List<VideoFolder>> getPlaybackIndex({
+    int? offset,
+    int? limit,
+    double? viewportWidth,
+    double? viewportHeight,
+  }) =>
+      _service.getPlaybackIndex(
+        offset: offset,
+        limit: limit,
+        viewportWidth: viewportWidth,
+        viewportHeight: viewportHeight,
+      );
+
+  Future<List<VideoFolder>> getVideos({
+    int? limit,
+    double? viewportWidth,
+    double? viewportHeight,
+  }) =>
+      _service.getVideos(
+        limit: limit,
+        viewportWidth: viewportWidth,
+        viewportHeight: viewportHeight,
+      );
+
+  Future<String?> getVideoThumbnail(String remotePath) =>
+      _service.getVideoThumbnail(remotePath);
+
+  Future<VideoCellMedia?> getVideoCellMedia(String remotePath) =>
+      _service.getVideoCellMedia(remotePath);
+
+  Future<VideoDownloadStatus> startVideoDownload(String remotePath) =>
+      _service.startVideoDownload(remotePath);
+
+  Future<VideoDownloadStatus> getVideoDownloadStatus(String jobId) =>
+      _service.getVideoDownloadStatus(jobId);
+
+  Future<void> deleteVideo(String remotePath) =>
+      _service.deleteVideo(remotePath);
 
   Future<List<SettingModel>> getSettings() => _service.getSettings();
 
@@ -43,30 +89,32 @@ class CameraRepository {
     _recording = true;
   }
 
-  Future<void> stopRecord() async {
-    await _service.stopRecord();
+  Future<String?> stopRecord() async {
+    final path = await _service.stopRecord();
     _recording = false;
+    return path;
   }
 
-  Future<void> moveUp() async {
-    await _service.moveUp();
-    _offsetY = (_offsetY - 5).clamp(-50, 50);
+  Future<void> adjustStep(AdjustDirection direction) async {
+    await _service.adjustStep(direction);
+    switch (direction) {
+      case AdjustDirection.left:
+        _offsetX = (_offsetX - 5).clamp(-50, 50);
+      case AdjustDirection.right:
+        _offsetX = (_offsetX + 5).clamp(-50, 50);
+      case AdjustDirection.up:
+        _offsetY = (_offsetY - 5).clamp(-50, 50);
+      case AdjustDirection.down:
+        _offsetY = (_offsetY + 5).clamp(-50, 50);
+    }
   }
 
-  Future<void> moveDown() async {
-    await _service.moveDown();
-    _offsetY = (_offsetY + 5).clamp(-50, 50);
-  }
+  Future<void> adjustContinuousStart(AdjustDirection direction) =>
+      _service.adjustContinuousStart(direction);
 
-  Future<void> moveLeft() async {
-    await _service.moveLeft();
-    _offsetX = (_offsetX - 5).clamp(-50, 50);
-  }
+  Future<void> adjustContinuousStop() => _service.adjustContinuousStop();
 
-  Future<void> moveRight() async {
-    await _service.moveRight();
-    _offsetX = (_offsetX + 5).clamp(-50, 50);
-  }
+  Future<void> exitWindowAdjust() => _service.exitWindowAdjust();
 
   Future<void> zoomIn() async {
     await _service.zoomIn();

@@ -10,10 +10,14 @@ class LayoutOrientation extends InheritedWidget {
   const LayoutOrientation({
     super.key,
     required this.isLandscape,
+    required this.setLandscape,
     required super.child,
   });
 
   final bool isLandscape;
+
+  /// Updates Web Preview / layout orientation (`true` = landscape).
+  final ValueChanged<bool> setLandscape;
 
   static LayoutOrientation? maybeOf(BuildContext context) {
     return context.dependOnInheritedWidgetOfExactType<LayoutOrientation>();
@@ -23,8 +27,17 @@ class LayoutOrientation extends InheritedWidget {
     return maybeOf(context)?.isLandscape ?? false;
   }
 
+  /// Force portrait (Home / Settings and when leaving landscape-only features).
+  static void ensurePortrait(BuildContext context) {
+    final scope = maybeOf(context);
+    if (scope != null && scope.isLandscape) {
+      scope.setLandscape(false);
+    }
+  }
+
   @override
   bool updateShouldNotify(LayoutOrientation oldWidget) {
-    return isLandscape != oldWidget.isLandscape;
+    return isLandscape != oldWidget.isLandscape ||
+        setLandscape != oldWidget.setLandscape;
   }
 }

@@ -1,0 +1,8 @@
+{
+  "name": "wifi-camera-e2e-chrome",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "puppeteer-core": "^24.14.0"
+  }
+}

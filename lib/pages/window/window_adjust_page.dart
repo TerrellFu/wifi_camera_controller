@@ -1,11 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:pointer_interceptor/pointer_interceptor.dart';
 
 import '../../app/app_dependencies.dart';
+import '../../app/app_keys.dart';
 import '../../app/layout_orientation.dart';
 import '../../app/theme.dart';
+import '../../features/window/window_adjust_controller.dart';
+import '../../state/camera_feature_manager.dart';
+import '../../state/camera_live_manager.dart';
+import '../../widgets/live_preview_widget.dart';
 import '../../widgets/page_scroll.dart';
-import '../../widgets/preview_area.dart';
+import '../../widgets/window_adjust_control_widget.dart';
 
+/// Window Adjust Feature — layout mirrors [RecordPage]; PTZ chrome differs.
 class WindowAdjustPage extends StatefulWidget {
   const WindowAdjustPage({super.key});
 
@@ -14,70 +23,191 @@ class WindowAdjustPage extends StatefulWidget {
 }
 
 class _WindowAdjustPageState extends State<WindowAdjustPage> {
-  int _offsetX = 0;
-  int _offsetY = 0;
-  double _zoom = 1.0;
+  late final CameraFeatureManager _features;
+  late final CameraLiveManager _live;
+  late final WindowAdjustController _window;
+  var _entered = false;
+  var _leaving = false;
+  String? _toastMessage;
+  Timer? _toastTimer;
 
-  void _syncFromRepository() {
-    final repo = AppDependencies.camera;
-    setState(() {
-      _offsetX = repo.offsetX;
-      _offsetY = repo.offsetY;
-      _zoom = repo.zoom;
+  /// Camera live preview is 16:9 — same as Record.
+  static const double _previewAspectRatio = 16 / 9;
+
+  @override
+  void initState() {
+    super.initState();
+    _features = AppDependencies.cameraFeatureManager;
+    _live = AppDependencies.cameraLiveManager;
+    _window = _features.windowAdjustController;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_enter());
     });
   }
 
-  Future<void> _moveUp() async {
-    await AppDependencies.camera.moveUp();
-    _syncFromRepository();
+  @override
+  void dispose() {
+    _toastTimer?.cancel();
+    super.dispose();
   }
 
-  Future<void> _moveDown() async {
-    await AppDependencies.camera.moveDown();
-    _syncFromRepository();
+  void _showPreviewToast(String message) {
+    _toastTimer?.cancel();
+    setState(() => _toastMessage = message);
+    _toastTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _toastMessage = null);
+    });
   }
 
-  Future<void> _moveLeft() async {
-    await AppDependencies.camera.moveLeft();
-    _syncFromRepository();
+  Future<void> _enter() async {
+    try {
+      await _features
+          .enterFeature(_window)
+          .timeout(const Duration(seconds: 10));
+      _entered = true;
+    } on TimeoutException {
+      _entered = true;
+      if (mounted) {
+        _showPreviewToast('Preview still starting');
+      }
+    } catch (error) {
+      if (_features.currentFeature?.id == 'window') {
+        _entered = true;
+      } else if (mounted) {
+        _showPreviewToast('Window Adjust enter failed');
+      }
+    }
+    if (mounted) setState(() {});
   }
 
-  Future<void> _moveRight() async {
-    await AppDependencies.camera.moveRight();
-    _syncFromRepository();
+  /// Exit: `Exit_Adjust` first, then local preview teardown + pop.
+  Future<void> _handleBack() async {
+    if (_leaving) return;
+    _leaving = true;
+    LayoutOrientation.ensurePortrait(context);
+    try {
+      await _features.requestExit().timeout(const Duration(seconds: 30));
+    } catch (_) {}
+    if (mounted) Navigator.of(context).pop();
   }
 
-  Future<void> _zoomIn() async {
-    await AppDependencies.camera.zoomIn();
-    _syncFromRepository();
-  }
-
-  Future<void> _zoomOut() async {
-    await AppDependencies.camera.zoomOut();
-    _syncFromRepository();
-  }
-
-  Widget _statusOverlay() {
-    return Align(
-      alignment: Alignment.topLeft,
-      child: Padding(
-        padding: const EdgeInsets.all(10),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          decoration: BoxDecoration(
-            color: Colors.black54,
-            borderRadius: BorderRadius.circular(6),
+  Widget _previewSurface({required bool showBorder, required bool showStatus}) {
+    return ListenableBuilder(
+      listenable: _window,
+      builder: (context, _) {
+        return _WindowPreviewFrame(
+          statusLabel: showStatus ? _window.statusLabel : null,
+          toastMessage: _toastMessage,
+          showBorder: showBorder,
+          child: LivePreviewWidget(
+            liveManager: _live,
+            borderRadius: 0,
           ),
-          child: Text(
-            'X:$_offsetX  Y:$_offsetY  Zoom:${_zoom.toStringAsFixed(1)}x',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
+        );
+      },
+    );
+  }
+
+  Widget _windowControls({
+    bool interceptPointers = false,
+    bool translucentButtons = false,
+  }) {
+    final Widget child;
+    if (!_entered) {
+      child = const CircularProgressIndicator(
+        key: AppKeys.windowEnterSpinner,
+        color: AppColors.accent,
+      );
+    } else {
+      child = WindowAdjustControlWidget(
+        key: AppKeys.windowControls,
+        controller: _window,
+        translucentButtons: translucentButtons,
+      );
+    }
+    if (interceptPointers) {
+      return PointerInterceptor(child: child);
+    }
+    return child;
+  }
+
+  Widget _buildPortraitBody(BoxConstraints constraints) {
+    const gap = 28.0;
+    const controlsH = WindowAdjustControlWidget.preferredHeight;
+    final maxPreviewH =
+        (constraints.maxHeight - controlsH - gap).clamp(80.0, double.infinity);
+    final idealPreviewH = constraints.maxWidth / _previewAspectRatio;
+    final previewH =
+        idealPreviewH > maxPreviewH ? maxPreviewH : idealPreviewH;
+
+    return Column(
+      children: [
+        const Spacer(flex: 2),
+        SizedBox(
+          width: constraints.maxWidth,
+          height: previewH,
+          // Portrait AppBar already has the title — no overlay on preview.
+          child: _previewSurface(showBorder: true, showStatus: false),
+        ),
+        const SizedBox(height: gap),
+        SizedBox(
+          height: controlsH,
+          child: Center(child: _windowControls(interceptPointers: true)),
+        ),
+        const Spacer(flex: 3),
+      ],
+    );
+  }
+
+  /// Landscape: full-bleed preview; title centered; D-pad centered on grey plate.
+  Widget _buildLandscapeBody() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned.fill(
+          child: _previewSurface(showBorder: false, showStatus: false),
+        ),
+        Positioned(
+          left: 8,
+          top: 8,
+          child: PointerInterceptor(
+            child: Material(
+              color: Colors.black45,
+              shape: const CircleBorder(),
+              child: IconButton(
+                key: AppKeys.windowBack,
+                tooltip: 'Back',
+                icon: const Icon(Icons.arrow_back, color: Colors.white),
+                onPressed: () => unawaited(_handleBack()),
+              ),
             ),
           ),
         ),
-      ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 16,
+          child: IgnorePointer(
+            child: Text(
+              'Window Adjust',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.white.withValues(alpha: 0.95),
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                shadows: const [
+                  Shadow(blurRadius: 6, color: Colors.black87),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Center(
+          child: PointerInterceptor(
+            child: _windowControls(translucentButtons: true),
+          ),
+        ),
+      ],
     );
   }
 
@@ -85,245 +215,125 @@ class _WindowAdjustPageState extends State<WindowAdjustPage> {
   Widget build(BuildContext context) {
     final isLandscape = LayoutOrientation.isLandscapeOf(context);
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: isLandscape
-          ? null
-          : AppBar(
-              backgroundColor: AppColors.surface,
-              foregroundColor: AppColors.textPrimary,
-              title: const Text('Window Adjust'),
-            ),
-      body: NonScrollablePageBody(
-        child: SafeArea(
-          child: isLandscape
-              ? Row(
-                  children: [
-                    Expanded(
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: PreviewArea(
-                              label: 'Preview Area',
-                              maximized: true,
-                              overlay: _statusOverlay(),
-                            ),
-                          ),
-                          Positioned(
-                            left: 8,
-                            top: 8,
-                            child: IconButton(
-                              onPressed: () => Navigator.pop(context),
-                              icon: const Icon(
-                                Icons.arrow_back,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        await _handleBack();
+      },
+      child: Scaffold(
+        key: AppKeys.windowPage,
+        backgroundColor: AppColors.background,
+        appBar: isLandscape
+            ? null
+            : AppBar(
+                backgroundColor: AppColors.surface,
+                foregroundColor: AppColors.textPrimary,
+                title: const Text('Window Adjust'),
+                leading: IconButton(
+                  key: AppKeys.windowBack,
+                  tooltip: 'Back',
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: () => unawaited(_handleBack()),
+                ),
+              ),
+        body: NonScrollablePageBody(
+          child: SafeArea(
+            left: false,
+            right: false,
+            top: !isLandscape,
+            bottom: !isLandscape,
+            child: isLandscape
+                ? _buildLandscapeBody()
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      return _buildPortraitBody(constraints);
+                    },
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WindowPreviewFrame extends StatelessWidget {
+  const _WindowPreviewFrame({
+    required this.child,
+    this.statusLabel,
+    this.toastMessage,
+    this.showBorder = true,
+  });
+
+  final String? statusLabel;
+  final String? toastMessage;
+  final Widget child;
+  final bool showBorder;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        child,
+        if (statusLabel != null && statusLabel!.isNotEmpty)
+          Positioned(
+            left: 10,
+            top: 10,
+            child: PointerInterceptor(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    statusLabel!,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
                     ),
-                    Container(
-                      width: 200,
-                      color: AppColors.surface,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _PtzPad(
-                            onUp: _moveUp,
-                            onDown: _moveDown,
-                            onLeft: _moveLeft,
-                            onRight: _moveRight,
-                            size: 160,
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _PtzButton(
-                                icon: Icons.add,
-                                size: 52,
-                                onPressed: _zoomIn,
-                              ),
-                              const SizedBox(width: 16),
-                              _PtzButton(
-                                icon: Icons.remove,
-                                size: 52,
-                                onPressed: _zoomOut,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                )
-              : Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    children: [
-                      PreviewArea(
-                        label: 'Preview Area',
-                        overlay: _statusOverlay(),
-                      ),
-                      const Spacer(),
-                      _PtzPad(
-                        onUp: _moveUp,
-                        onDown: _moveDown,
-                        onLeft: _moveLeft,
-                        onRight: _moveRight,
-                      ),
-                      const SizedBox(height: 28),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _PtzButton(
-                            icon: Icons.add,
-                            label: 'Zoom +',
-                            onPressed: _zoomIn,
-                          ),
-                          const SizedBox(width: 36),
-                          _PtzButton(
-                            icon: Icons.remove,
-                            label: 'Zoom -',
-                            onPressed: _zoomOut,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 24),
-                    ],
                   ),
                 ),
-        ),
-      ),
-    );
-  }
-}
-
-class _PtzPad extends StatelessWidget {
-  const _PtzPad({
-    required this.onUp,
-    required this.onDown,
-    required this.onLeft,
-    required this.onRight,
-    this.size = 220,
-  });
-
-  final VoidCallback onUp;
-  final VoidCallback onDown;
-  final VoidCallback onLeft;
-  final VoidCallback onRight;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final buttonSize = size < 200 ? 48.0 : 64.0;
-
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Positioned(
-            top: 0,
-            child: _PtzButton(
-              icon: Icons.keyboard_arrow_up,
-              size: buttonSize,
-              onPressed: onUp,
+              ),
             ),
           ),
-          Positioned(
-            left: 0,
-            child: _PtzButton(
-              icon: Icons.keyboard_arrow_left,
-              size: buttonSize,
-              onPressed: onLeft,
+        if (toastMessage != null)
+          Center(
+            child: IgnorePointer(
+              child: Material(
+                color: Colors.black87,
+                elevation: 4,
+                borderRadius: BorderRadius.circular(10),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Text(
+                    toastMessage!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                      height: 1.25,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
-          Positioned(
-            right: 0,
-            child: _PtzButton(
-              icon: Icons.keyboard_arrow_right,
-              size: buttonSize,
-              onPressed: onRight,
+        if (showBorder)
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.border, width: 1),
+              ),
+              child: const SizedBox.expand(),
             ),
           ),
-          Positioned(
-            bottom: 0,
-            child: _PtzButton(
-              icon: Icons.keyboard_arrow_down,
-              size: buttonSize,
-              onPressed: onDown,
-            ),
-          ),
-          Container(
-            width: buttonSize - 8,
-            height: buttonSize - 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: AppColors.surfaceElevated,
-              border: Border.all(color: AppColors.border),
-            ),
-            child: const Icon(
-              Icons.control_camera,
-              color: AppColors.textSecondary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PtzButton extends StatelessWidget {
-  const _PtzButton({
-    required this.icon,
-    required this.onPressed,
-    this.label,
-    this.size = 64,
-  });
-
-  final IconData icon;
-  final VoidCallback onPressed;
-  final String? label;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    final button = Material(
-      color: AppColors.surface,
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onPressed,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: AppColors.border, width: 1.5),
-          ),
-          child: Icon(icon, color: AppColors.textPrimary, size: size * 0.44),
-        ),
-      ),
-    );
-
-    if (label == null) return button;
-
-    return Column(
-      children: [
-        button,
-        const SizedBox(height: 8),
-        Text(
-          label!,
-          style: const TextStyle(
-            color: AppColors.textSecondary,
-            fontWeight: FontWeight.w600,
-            fontSize: 12,
-          ),
-        ),
       ],
     );
   }

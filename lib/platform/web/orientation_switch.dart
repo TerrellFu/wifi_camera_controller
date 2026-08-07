@@ -10,9 +10,11 @@ class OrientationSwitch extends StatelessWidget {
     super.key,
     required this.isLandscape,
     required this.onChanged,
+    this.landscapeAllowed = true,
   });
 
   final bool isLandscape;
+  final bool landscapeAllowed;
   final ValueChanged<bool> onChanged;
 
   @override
@@ -42,10 +44,13 @@ class OrientationSwitch extends StatelessWidget {
           ChoiceChip(
             label: const Text('Landscape'),
             selected: isLandscape,
-            onSelected: (_) => onChanged(true),
+            // Portrait-only pages: refuse landscape (no flash then snap-back).
+            onSelected: landscapeAllowed ? (_) => onChanged(true) : null,
             selectedColor: AppColors.accent,
             labelStyle: TextStyle(
-              color: isLandscape ? Colors.white : AppColors.textSecondary,
+              color: !landscapeAllowed
+                  ? AppColors.textSecondary.withValues(alpha: 0.45)
+                  : (isLandscape ? Colors.white : AppColors.textSecondary),
             ),
             backgroundColor: AppColors.surface,
           ),

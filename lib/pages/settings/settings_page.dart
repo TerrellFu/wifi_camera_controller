@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_dependencies.dart';
+import '../../app/layout_orientation.dart';
 import '../../app/theme.dart';
 import '../../models/setting_model.dart';
 
@@ -18,6 +19,9 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) LayoutOrientation.ensurePortrait(context);
+    });
     _load();
   }
 
@@ -47,6 +51,15 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? false;
+    if (isCurrent && LayoutOrientation.isLandscapeOf(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+          LayoutOrientation.ensurePortrait(context);
+        }
+      });
+    }
+
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
