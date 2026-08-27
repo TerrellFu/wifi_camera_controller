@@ -132,19 +132,27 @@ Future<bool> confirmPlaybackDelete(
               child: Row(
                 children: [
                   Expanded(
-                    child: TextButton(
-                      onPressed: () => Navigator.of(context).pop(false),
-                      child: const Text('Cancel'),
+                    child: Semantics(
+                      button: true,
+                      label: 'Cancel',
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).pop(false),
+                        child: const Text('Cancel'),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 48),
                   Expanded(
-                    child: TextButton(
-                      onPressed: () => Navigator.of(context).pop(true),
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppColors.record,
+                    child: Semantics(
+                      button: true,
+                      label: 'Delete',
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).pop(true),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.record,
+                        ),
+                        child: const Text('Delete'),
                       ),
-                      child: const Text('Delete'),
                     ),
                   ),
                 ],

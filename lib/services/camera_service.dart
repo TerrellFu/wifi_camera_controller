@@ -4,15 +4,31 @@ import '../models/camera_status.dart';
 import '../models/setting_model.dart';
 import '../models/video_download.dart';
 import '../models/video_model.dart';
+import '../models/wifi_connect_status.dart';
 
 /// Capability contract for camera communication.
 ///
 /// Implementations must not leak transport details (HTTP / Socket / WiFi / RTSP)
 /// into this interface — those belong in future concrete services.
 abstract class CameraService {
-  Future<bool> connect();
+  Future<bool> connect({
+    void Function(String message)? onProgress,
+    String? cameraWifiSsid,
+    String? cameraWifiPassword,
+    /// How long to wait for 192.168.42.x after manual Wi‑Fi join (×500ms).
+    int wifiPollAttempts,
+  });
 
   Future<void> disconnect();
+
+  /// Clear local session state after Bridge reports connection lost (no HTTP).
+  void noteSessionLost();
+
+  /// Bridge Wi‑Fi + remembered camera (Connect page).
+  Future<WifiConnectStatus> getWifiStatus();
+
+  /// Ask Bridge to rejoin the remembered camera SSID (Windows).
+  Future<WifiConnectStatus> reconnectWifi();
 
   /// Connection / overview model (existing).
   Future<CameraModel> getStatus();
@@ -21,10 +37,30 @@ abstract class CameraService {
   Future<CameraStatus?> getCameraStatus();
 
   /// Enter Playback / FolderList mode (`FolderList_Enter`, msg_id 2055).
-  Future<void> enterPlayback();
+  ///
+  /// Waits for camera `state_change: idle` before returning.
+  /// Returns Bridge's last operating state wire string when known.
+  Future<String?> enterPlayback();
 
   /// Leave Playback / FolderList mode (`FolderList_Exit`, msg_id 2055).
-  Future<void> exitPlayback();
+  ///
+  /// Waits for camera `state_change: prerecording` before returning.
+  /// Returns Bridge's last operating state wire string when known.
+  Future<String?> exitPlayback();
+
+  /// Ensure camera is in `prerecording` (safe for Record / Window Adjust).
+  ///
+  /// Exits FolderList when the camera is still `idle` after Playback.
+  /// Returns Bridge's last operating state wire string when known.
+  Future<String?> ensurePrerecording();
+
+  /// Last known camera operating state from Bridge (`idle` / `prerecording` / …).
+  Future<String?> getOperatingState();
+
+  /// Whether the latest [getPlaybackIndex] covered the full camera listing.
+  ///
+  /// Bridge / on-device TCP set this on each index fetch. Null → caller heuristic.
+  bool? get playbackIndexListingComplete => null;
 
   /// Light Playback index (LS only: path / size / date). No enter / info / thumbs.
   ///
@@ -66,8 +102,24 @@ abstract class CameraService {
   /// Camera removes the date folder itself when the last file is deleted.
   Future<void> deleteVideo(String remotePath);
 
+  /// Delete an entire date folder on the camera (Bridge → msg_id 2056).
+  Future<void> deleteFolder(String folderPath);
+
+  /// Enter Settings menu (`Menu_Enter`, msg_id 2055).
+  /// Bridge waits for ACK and camera `state_change: idle`.
+  Future<void> enterSettings();
+
+  /// Leave Settings menu (`Menu_Exit`, msg_id 2055).
+  /// Bridge requires idle (after Enter) before Exit, then waits `prerecording`.
+  Future<void> exitSettings();
+
+  /// Current camera settings (msg_id 2049). Call after [enterSettings].
   Future<List<SettingModel>> getSettings();
 
+  /// Options for one setting key (msg_id 2050). Icons ignored for now.
+  Future<List<String>> getSettingOptions(String key);
+
+  /// Apply one setting (msg_id 2052, param `key:value`).
   Future<void> setSetting(String key, dynamic value);
 
   Future<void> startRecord();
@@ -85,7 +137,10 @@ abstract class CameraService {
   /// Stop continuous adjust on key release (`Adjust_Continuous:Stop`).
   Future<void> adjustContinuousStop();
 
-  /// Leave Window Adjust mode (`Exit_Adjust:`) before Feature exit.
+  /// Enter Window Adjust mode (`Adjust:Enter`), msg_id 2053.
+  Future<void> enterWindowAdjust();
+
+  /// Leave Window Adjust mode (`Adjust:Exit`) before Feature exit.
   Future<void> exitWindowAdjust();
 
   Future<void> zoomIn();

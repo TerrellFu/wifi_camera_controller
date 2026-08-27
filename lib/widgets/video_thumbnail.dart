@@ -53,30 +53,31 @@ class VideoThumbnail extends StatelessWidget {
         button: true,
         label: 'video ${video.name}',
         selected: selectionMode && selected,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          child: Ink(
-            decoration: BoxDecoration(
-              color: AppColors.preview,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
-                color: selectionMode && selected
-                    ? AppColors.accent
-                    : AppColors.border,
-                width: 2,
+        onTap: onTap,
+        child: ExcludeSemantics(
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(10),
+            child: Ink(
+              decoration: BoxDecoration(
+                color: AppColors.preview,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: selectionMode && selected
+                      ? AppColors.accent
+                      : AppColors.border,
+                  width: 2,
+                ),
               ),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(9),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  preview,
-                  Positioned(
-                    right: 5,
-                    bottom: 5,
-                    child: ExcludeSemantics(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(9),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    preview,
+                    Positioned(
+                      right: 5,
+                      bottom: 5,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 5,
@@ -95,15 +96,13 @@ class VideoThumbnail extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
-                  Positioned(
-                    left: 5,
-                    right: (PlaybackMemoryCache.isDownloaded(video.remotePath) ||
-                            video.downloaded)
-                        ? 30
-                        : 5,
-                    top: 5,
-                    child: ExcludeSemantics(
+                    Positioned(
+                      left: 5,
+                      right: (PlaybackMemoryCache.isDownloaded(video.remotePath) ||
+                              video.downloaded)
+                          ? 30
+                          : 5,
+                      top: 5,
                       child: Text(
                         video.name,
                         maxLines: 1,
@@ -118,13 +117,11 @@ class VideoThumbnail extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ),
-                  if (PlaybackMemoryCache.isDownloaded(video.remotePath) ||
-                      video.downloaded)
-                    Positioned(
-                      right: 4,
-                      top: 4,
-                      child: ExcludeSemantics(
+                    if (PlaybackMemoryCache.isDownloaded(video.remotePath) ||
+                        video.downloaded)
+                      Positioned(
+                        right: 4,
+                        top: 4,
                         child: Container(
                           padding: const EdgeInsets.all(4),
                           decoration: BoxDecoration(
@@ -142,16 +139,14 @@ class VideoThumbnail extends StatelessWidget {
                           ),
                         ),
                       ),
-                    ),
-                  if (selectionMode)
-                    Positioned(
-                      left: 5,
-                      bottom: 5,
-                      child: ExcludeSemantics(
+                    if (selectionMode)
+                      Positioned(
+                        left: 5,
+                        bottom: 5,
                         child: _SelectMark(selected: selected),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

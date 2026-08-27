@@ -1,5 +1,8 @@
 allprojects {
     repositories {
+        maven("https://maven.aliyun.com/repository/google")
+        maven("https://maven.aliyun.com/repository/central")
+        maven("https://storage.flutter-io.cn/download.flutter.io")
         google()
         mavenCentral()
     }

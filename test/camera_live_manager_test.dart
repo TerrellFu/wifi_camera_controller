@@ -31,4 +31,32 @@ void main() {
     stream.dispose();
     player.dispose();
   }, timeout: const Timeout(Duration(seconds: 20)));
+
+  test('stopPreview(releaseRemote:false) keeps player attached', () async {
+    final stream = VideoStreamManager(MockVideoStreamService());
+    final player = VideoPlayerManager(MockVideoPlayerAdapter());
+    final live = CameraLiveManager(
+      streamManager: stream,
+      playerManager: player,
+    );
+
+    await live.startPreview();
+    expect(player.state, VideoPlayerState.playing);
+
+    await live.stopPreview(releaseRemote: false);
+    expect(live.state, CameraLiveState.idle);
+    // Soft stop must not tear down the player session.
+    expect(player.state, VideoPlayerState.playing);
+
+    await live.startPreview();
+    expect(live.state, CameraLiveState.previewing);
+    expect(player.state, VideoPlayerState.playing);
+
+    await live.stopPreview(releaseRemote: true);
+    expect(player.state, VideoPlayerState.idle);
+
+    live.dispose();
+    stream.dispose();
+    player.dispose();
+  }, timeout: const Timeout(Duration(seconds: 20)));
 }

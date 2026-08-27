@@ -8,6 +8,7 @@ import '../models/camera_status.dart';
 import '../models/setting_model.dart';
 import '../models/video_download.dart';
 import '../models/video_model.dart';
+import '../models/wifi_connect_status.dart';
 import 'camera_service.dart';
 
 class MockCameraService implements CameraService {
@@ -29,68 +30,186 @@ class MockCameraService implements CameraService {
   String? _lastAdjustParam;
   bool _continuousActive = false;
 
+  /// Settled live mode; Settings enter/exit briefly move through intermediates.
+  String _cameraState = 'prerecording';
+
+  @override
+  bool? get playbackIndexListingComplete => true;
+
+  /// Test hook — invoked once per [enterWindowAdjust] call.
+  void Function()? onEnterWindowAdjust;
+
   /// Test hook — invoked once per [exitWindowAdjust] call.
   void Function()? onExitWindowAdjust;
+
+  /// Test hook — raw camera notify (`state_change`, …) for ModeManager / SSE path.
+  void Function(Map<String, dynamic> json)? onCameraNotify;
+
+  String get mockCameraState => _cameraState;
+
+  void _setCameraState(String state) {
+    _cameraState = state;
+    onCameraNotify?.call({
+      'msg_id': 7,
+      'type': 'state_change',
+      'param': state,
+    });
+  }
 
   static const int _kbPerGb = 1024 * 1024;
 
   List<SettingModel> _settings = const [
     SettingModel(
-      key: 'resolution',
-      name: 'Resolution',
-      value: '4K',
+      key: 'Target',
+      name: 'Target',
+      value: 'Clays',
       type: SettingType.choice,
-      options: ['1080P', '2.7K', '4K'],
+      options: [
+        'Clays',
+        'Flying Birds',
+        'Ground Game',
+        'Paper Targets',
+        'Shot Pattern Test',
+      ],
     ),
     SettingModel(
-      key: 'frame_rate',
-      name: 'Frame Rate',
-      value: '60fps',
+      key: 'Shooting Device',
+      name: 'Shooting Device',
+      value: 'Shotgun       Over-and-Under',
       type: SettingType.choice,
-      options: ['30fps', '60fps', '120fps'],
+      options: [
+        'Shotgun       Over-and-Under',
+        'Shotgun       Side-by-Side',
+        'Rifle',
+      ],
     ),
     SettingModel(
-      key: 'exposure',
-      name: 'Exposure',
-      value: 'Auto',
+      key: 'Video Format',
+      name: 'Video Format',
+      value: '2.7k/120fps - Playback 1/3 Speed (Default)',
       type: SettingType.choice,
-      options: ['Auto', '-1', '0', '+1'],
+      options: [
+        '2.7k/120fps - Playback 1/3 Speed (Default)',
+        '1080p/60fps',
+      ],
     ),
     SettingModel(
-      key: 'audio',
-      name: 'Audio',
-      value: 'ON',
-      type: SettingType.toggle,
-      options: ['ON', 'OFF'],
+      key: 'Reticle',
+      name: 'Reticle',
+      value: 'Red Crosshair',
+      type: SettingType.choice,
+      options: ['Red Crosshair', 'None'],
     ),
     SettingModel(
-      key: 'storage',
-      name: 'Storage',
-      value: '64GB free',
-      type: SettingType.readonly,
+      key: 'Date Stamp on Videos',
+      name: 'Date Stamp on Videos',
+      value: 'Logo Only',
+      type: SettingType.choice,
+      options: ['Logo Only', 'Date + Logo', 'Off'],
+    ),
+    SettingModel(
+      key: 'Wake-Up Sensitivity',
+      name: 'Wake-Up Sensitivity',
+      value: 'Normal',
+      type: SettingType.choice,
+      options: ['Low', 'Normal', 'High'],
+    ),
+    SettingModel(
+      key: 'Recoil Sensitivity',
+      name: 'Recoil Sensitivity',
+      value: 'Normal',
+      type: SettingType.choice,
+      options: ['Low', 'Normal', 'High'],
+    ),
+    SettingModel(
+      key: 'Recording Time',
+      name: 'Recording Time',
+      value: 'Normal',
+      type: SettingType.choice,
+      options: ['Short', 'Normal', 'Long'],
+    ),
+    SettingModel(
+      key: 'Playback Speed',
+      name: 'Playback Speed',
+      value: 'Normal',
+      type: SettingType.choice,
+      options: ['Slow', 'Normal', 'Fast'],
+    ),
+    SettingModel(
+      key: 'Wi-Fi Frequency',
+      name: 'Wi-Fi Frequency',
+      value: '5G',
+      type: SettingType.choice,
+      options: ['2.4G', '5G'],
+    ),
+    SettingModel(
+      key: 'Device Name',
+      name: 'Device Name',
+      value: 'Test',
+      type: SettingType.text,
     ),
   ];
 
   static const List<VideoFolder> _videos = MockVideoCatalog.folders;
 
   @override
-  Future<bool> connect() async {
+  Future<bool> connect({
+    void Function(String message)? onProgress,
+    String? cameraWifiSsid,
+    String? cameraWifiPassword,
+    int wifiPollAttempts = 30,
+  }) async {
     await Future<void>.delayed(const Duration(milliseconds: 300));
     _camera = _camera.copyWith(
       connectionStatus: CameraConnectionStatus.connected,
     );
+    _mockOnCameraWifi = true;
     return true;
+  }
+
+  bool _mockOnCameraWifi = true;
+
+  @override
+  Future<WifiConnectStatus> getWifiStatus() async {
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    return WifiConnectStatus(
+      platform: 'mock',
+      currentSsid: _mockOnCameraWifi ? 'Mock-Camera-AP' : 'Other-WiFi',
+      wifiConnected: true,
+      onCameraWifi: _mockOnCameraWifi,
+      cameraReachable: _mockOnCameraWifi,
+      sessionConnected:
+          _camera.connectionStatus == CameraConnectionStatus.connected,
+      known: const KnownCameraInfo(
+        ssid: 'Mock-Camera-AP',
+        commandIp: '192.168.42.1',
+        commandPort: 7878,
+        displayName: 'Camera-X1',
+      ),
+    );
+  }
+
+  @override
+  Future<WifiConnectStatus> reconnectWifi() async {
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    _mockOnCameraWifi = true;
+    return getWifiStatus();
   }
 
   @override
   Future<void> disconnect() async {
     await Future<void>.delayed(const Duration(milliseconds: 200));
+    noteSessionLost();
+    _recording = false;
+  }
+
+  @override
+  void noteSessionLost() {
     PlaybackMemoryCache.clear();
     _downloads.clear();
     _camera = _camera.copyWith(
       connectionStatus: CameraConnectionStatus.disconnected,
     );
-    _recording = false;
   }
 
   @override
@@ -103,7 +222,7 @@ class MockCameraService implements CameraService {
   Future<CameraStatus?> getCameraStatus() async {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     if (!_camera.isConnected) return null;
-    return const CameraStatus(
+    return CameraStatus(
       brand: 'Mock',
       model: 'Camera',
       fwVersion: 'MOCK:1.0',
@@ -113,18 +232,33 @@ class MockCameraService implements CameraService {
       freeStorage: 32 * _kbPerGb,
       usbConnected: 0,
       chargingStatus: 0,
+      cameraState: _cameraState,
     );
   }
 
   @override
-  Future<void> enterPlayback() async {
+  Future<String?> enterPlayback() async {
     await Future<void>.delayed(const Duration(milliseconds: 80));
+    return 'idle';
   }
 
   @override
-  Future<void> exitPlayback() async {
+  Future<String?> exitPlayback() async {
     await Future<void>.delayed(const Duration(milliseconds: 40));
+    return 'prerecording';
   }
+
+  @override
+  Future<String?> ensurePrerecording() async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    if (_cameraState != 'prerecording') {
+      _setCameraState('prerecording');
+    }
+    return _cameraState;
+  }
+
+  @override
+  Future<String?> getOperatingState() async => _cameraState;
 
   @override
   Future<List<VideoFolder>> getPlaybackIndex({
@@ -240,9 +374,43 @@ class MockCameraService implements CameraService {
   }
 
   @override
+  Future<void> deleteFolder(String folderPath) async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    final prefix = folderPath.endsWith('/') ? folderPath : '$folderPath/';
+    _downloads.removeWhere((path, _) => path.startsWith(prefix));
+  }
+
+  @override
+  Future<void> enterSettings() async {
+    // Menu mode — not safe for Record until exit settles.
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    _setCameraState('idle');
+  }
+
+  @override
+  Future<void> exitSettings() async {
+    // Intermediate camera_state while leaving Settings (real camera flickers).
+    _setCameraState('idle');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    _setCameraState('prerecording');
+  }
+
+  @override
   Future<List<SettingModel>> getSettings() async {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     return List<SettingModel>.unmodifiable(_settings);
+  }
+
+  @override
+  Future<List<String>> getSettingOptions(String key) async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    for (final item in _settings) {
+      if (item.key != key) continue;
+      if (item.options.isNotEmpty) return List<String>.from(item.options);
+      if (item.type == SettingType.text) return const [];
+      return [item.displayValue];
+    }
+    return const [];
   }
 
   @override
@@ -297,9 +465,17 @@ class MockCameraService implements CameraService {
   }
 
   @override
+  Future<void> enterWindowAdjust() async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    _lastAdjustParam = 'Adjust:Enter';
+    _continuousActive = false;
+    onEnterWindowAdjust?.call();
+  }
+
+  @override
   Future<void> exitWindowAdjust() async {
     await Future<void>.delayed(const Duration(milliseconds: 80));
-    _lastAdjustParam = 'Exit_Adjust:';
+    _lastAdjustParam = 'Adjust:Exit';
     _continuousActive = false;
     onExitWindowAdjust?.call();
   }

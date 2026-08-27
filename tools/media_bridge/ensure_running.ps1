@@ -1,5 +1,5 @@
-# Ensures Web Media Bridge status API is up on port 8090 with RTSP control routes.
-# Restarts if POST /rtsp/stop is missing (stale status_server after updates).
+# Ensures Web Media Bridge status API is up on port 8090.
+# Do not POST /rtsp/stop to probe — that RSTs Camera-X1 :554.
 
 $ErrorActionPreference = 'Stop'
 $env:NO_PROXY = 'localhost,127.0.0.1,::1'
@@ -32,27 +32,47 @@ function Test-MediaBridgeUp {
     return $false
 }
 
-function Test-MediaBridgeHasRtspStop {
+function Test-RtspViaSanitizeProxy {
+    try {
+        $cfg = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/v3/config/paths/get/live" -TimeoutSec 2
+        return ("$($cfg.source)" -match '127\.0\.0\.1')
+    }
+    catch {
+        return $false
+    }
+}
+
+function Test-RtspSourceOnDemand {
+    try {
+        $cfg = Invoke-RestMethod -Uri "http://127.0.0.1:$apiPort/v3/config/paths/get/live" -TimeoutSec 2
+        $v = $cfg.sourceOnDemand
+        return ($v -eq $true -or "$v" -eq 'true' -or "$v" -eq 'yes')
+    }
+    catch {
+        return $false
+    }
+}
+
+function Test-MediaBridgeHasRtspControl {
+    # NEVER POST /rtsp/stop here. That replace→publisher RSTs Camera-X1 :554.
     foreach ($hostName in @('127.0.0.1', 'localhost')) {
+        try {
+            $resp = Invoke-WebRequest -Uri "http://${hostName}:$statusPort/status" -UseBasicParsing -TimeoutSec 2
+            if ($resp.StatusCode -eq 200) {
+                $json = $resp.Content | ConvertFrom-Json
+                if ($json.rtsp_control -eq $true) { return $true }
+            }
+        }
+        catch {}
         try {
             $resp = Invoke-WebRequest `
                 -Uri "http://${hostName}:$statusPort/rtsp/stop" `
-                -Method POST `
+                -Method GET `
                 -UseBasicParsing `
-                -TimeoutSec 5
-            return $true
+                -TimeoutSec 2
+            if ($resp.StatusCode -eq 200) { return $true }
         }
-        catch {
-            $status = $null
-            try { $status = $_.Exception.Response.StatusCode.value__ } catch {}
-            $msg = "$($_.ErrorDetails.Message)$($_.Exception.Message)"
-            if ($status -eq 404 -or $msg -match 'Route not found|404|not_found') {
-                return $false
-            }
-            # 200/500 from handler → route exists
-            if ($status -eq 200 -or $status -eq 500) { return $true }
-            if ($msg -match 'success|rtsp_stop|MediaMTX|paths') { return $true }
-        }
+        catch {}
     }
     return $false
 }
@@ -70,11 +90,11 @@ function Stop-ListenersOnPort([int]$Port) {
 
 $up = Test-MediaBridgeUp
 if ($up) {
-    if (Test-MediaBridgeHasRtspStop) {
+    if ((Test-MediaBridgeHasRtspControl) -and (Test-RtspSourceOnDemand) -and (Test-RtspViaSanitizeProxy)) {
         Write-Host "Media Bridge already running on port $statusPort"
         exit 0
     }
-    Write-Host "Media Bridge on :$statusPort is stale (missing POST /rtsp/stop) — restarting..."
+    Write-Host "Media Bridge on :$statusPort is stale (need on-demand + sanitize proxy) — restarting..."
     Stop-ListenersOnPort $statusPort
     Stop-ListenersOnPort $webrtcPort
     Stop-ListenersOnPort $apiPort
@@ -102,7 +122,7 @@ if ($LASTEXITCODE -ne 0) {
 $deadline = (Get-Date).AddSeconds(45)
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 400
-    if ((Test-MediaBridgeUp) -and (Test-MediaBridgeHasRtspStop)) {
+    if ((Test-MediaBridgeUp) -and (Test-MediaBridgeHasRtspControl)) {
         Write-Host "Media Bridge Started (http://127.0.0.1:$statusPort/status)"
         exit 0
     }

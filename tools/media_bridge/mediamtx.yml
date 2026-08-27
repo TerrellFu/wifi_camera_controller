@@ -21,7 +21,9 @@ webrtcAdditionalHosts: [127.0.0.1]
 
 paths:
   live:
-    source: rtsp://192.168.42.1/live
+    source: rtsp://127.0.0.1:63876/live
     rtspTransport: tcp
-    # Keep RTSP hot so Live View first frame is not waiting on on-demand pull.
-    sourceOnDemand: no
+    # Pull only while Chrome has a WebRTC viewer.
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 15s
+    sourceOnDemandCloseAfter: 60s

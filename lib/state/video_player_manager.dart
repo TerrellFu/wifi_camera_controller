@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../video/video_player_adapter.dart';
@@ -5,7 +6,9 @@ import '../video/video_player_state.dart';
 
 /// Global player adapter manager (media plane — below [VideoStreamManager]).
 class VideoPlayerManager extends ChangeNotifier {
-  VideoPlayerManager(this._adapter);
+  VideoPlayerManager(this._adapter) {
+    _adapter.onVideoState = notifyListeners;
+  }
 
   final VideoPlayerAdapter _adapter;
 
@@ -20,6 +23,39 @@ class VideoPlayerManager extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
 
   String? get lastError => _errorMessage;
+
+  /// Adapter has produced a visible frame (or mock/web surface).
+  bool get hasRenderedFrame => _adapter.hasRenderedFrame;
+
+  /// Live clock recently advanced — false when the picture is frozen.
+  bool get isDisplayHealthy => _adapter.isDisplayHealthy;
+
+  set onNeedsSessionRecover(VoidCallback? cb) {
+    _adapter.onNeedsSessionRecover = cb;
+  }
+
+  /// Hide stale / not-yet-painted frames behind the live-page spinner.
+  void beginAwaitingFreshFrame() => _adapter.beginAwaitingFreshFrame();
+
+  bool get isPausedForModeSwitch => _adapter.isPausedForModeSwitch;
+
+  Future<void> pauseForCameraModeSwitch() async {
+    await _adapter.pauseForCameraModeSwitch();
+    if (_state == VideoPlayerState.playing) {
+      _state = VideoPlayerState.paused;
+      notifyListeners();
+    }
+  }
+
+  Future<void> resumeAfterCameraModeSwitch() async {
+    await _adapter.resumeAfterCameraModeSwitch();
+    if (_state == VideoPlayerState.paused ||
+        _state == VideoPlayerState.ready ||
+        _state == VideoPlayerState.playing) {
+      _state = VideoPlayerState.playing;
+      notifyListeners();
+    }
+  }
 
   Widget buildView() => _adapter.buildView();
 
@@ -40,7 +76,7 @@ class VideoPlayerManager extends ChangeNotifier {
 
     final future = () async {
       try {
-        await _adapter.initialize();
+        await _adapter.initialize().timeout(const Duration(seconds: 15));
         if (generation != _generation) return;
         _state = VideoPlayerState.ready;
         _errorMessage = null;
@@ -79,7 +115,7 @@ class VideoPlayerManager extends ChangeNotifier {
         return;
       }
       try {
-        await _adapter.play();
+        await _adapter.play().timeout(const Duration(seconds: 8));
         if (generation != _generation) return;
         _state = VideoPlayerState.playing;
         _errorMessage = null;
@@ -127,17 +163,33 @@ class VideoPlayerManager extends ChangeNotifier {
   Future<void> reset() async => disposePlayer();
 
   Future<void> disposePlayer({bool releaseRemote = true}) async {
+    if (!releaseRemote) {
+      // Keep camera RTSP / MediaMTX pull attached.
+      // Android: media_kit dispose == TEARDOWN/:554 drop → freezes Camera-X1.
+      // Web: dispose local WHEP view only; skip releaseRemoteSource.
+      if (kIsWeb) {
+        _generation++;
+        _initializeFuture = null;
+        _playPipeline = null;
+        try {
+          await _adapter.dispose().timeout(const Duration(seconds: 8));
+        } catch (_) {}
+        _state = VideoPlayerState.idle;
+        _errorMessage = null;
+        notifyListeners();
+      }
+      return;
+    }
+
     _generation++;
     _initializeFuture = null;
     _playPipeline = null;
     try {
-      await _adapter.dispose();
+      await _adapter.dispose().timeout(const Duration(seconds: 8));
     } catch (_) {}
-    if (releaseRemote) {
-      try {
-        await _adapter.releaseRemoteSource();
-      } catch (_) {}
-    }
+    try {
+      await _adapter.releaseRemoteSource();
+    } catch (_) {}
     _state = VideoPlayerState.idle;
     _errorMessage = null;
     notifyListeners();

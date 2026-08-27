@@ -37,6 +37,12 @@ class CameraEventParser {
         return CameraEventType.recordStarting;
       case 'video_record_complete':
         return CameraEventType.recordComplete;
+      case 'state_change':
+        return CameraEventType.stateChange;
+      case 'battery_change':
+        return CameraEventType.batteryChange;
+      case 'connection_lost':
+        return CameraEventType.connectionLost;
       default:
         return CameraEventType.unknown;
     }

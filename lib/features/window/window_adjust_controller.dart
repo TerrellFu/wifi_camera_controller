@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../events/camera_event.dart';
+import '../../events/camera_event_type.dart';
 import '../../models/adjust_direction.dart';
 import '../../services/camera_service.dart';
 import '../../state/camera_live_manager.dart';
+import '../../state/camera_mode_manager.dart';
+import '../../state/camera_operating_mode.dart';
 import '../../state/video_stream_state.dart';
 import '../camera_feature_controller.dart';
 import '../camera_feature_exit_policy.dart';
@@ -17,21 +20,24 @@ import '../camera_feature_type.dart';
 /// - short press → `Adjust:<Dir>`
 /// - hold → `Adjust_Continuous:<Dir>`, release → `Adjust_Continuous:Stop`
 ///
-/// Exit (camera protocol — same order as other apps):
-/// 1) optional `Adjust_Continuous:Stop` if still holding
-/// 2) `Exit_Adjust` first (while RTSP may still be live)
-/// 3) then tear down local preview UI only — never force-kill MediaMTX here
+/// Enter / exit (msg_id 2053):
+/// - enter → `Adjust:Enter` (skipped if light-exit session still open) then preview
+/// - exit → if only Enter was used, light exit (no `Adjust:Exit`, RTSP stays up).
+///   Otherwise optional `Adjust_Continuous:Stop`, then `Adjust:Exit`.
 class WindowAdjustController extends ChangeNotifier
     implements CameraFeatureController {
   WindowAdjustController({
     required CameraService cameraService,
     CameraLiveManager? liveManager,
+    CameraModeManager? modeManager,
     this.holdThreshold = const Duration(milliseconds: 350),
   })  : _camera = cameraService,
-        _live = liveManager;
+        _live = liveManager,
+        _modes = modeManager;
 
   final CameraService _camera;
   final CameraLiveManager? _live;
+  final CameraModeManager? _modes;
 
   /// Press duration before switching from step to continuous adjust.
   final Duration holdThreshold;
@@ -42,6 +48,10 @@ class WindowAdjustController extends ChangeNotifier
   int _pressGen = 0;
   bool _exiting = false;
   bool _exitAdjustSent = false;
+  /// Camera still in Adjust after a light exit (Enter sent, no Exit yet).
+  bool _adjustSessionOpen = false;
+  /// User sent adjust commands beyond Enter — full Exit required on leave.
+  bool _needsAdjustExit = false;
   String? _lastParam;
   String? _errorMessage;
 
@@ -79,19 +89,48 @@ class WindowAdjustController extends ChangeNotifier
     _errorMessage = null;
     _lastParam = null;
     _exitAdjustSent = false;
+    _needsAdjustExit = false;
     notifyListeners();
-    final live = _live;
-    if (live == null || live.isPreviewing) return;
 
-    if (live.streamManager.state == VideoStreamState.playing) {
+    if (!_adjustSessionOpen) {
+      await _send('Adjust:Enter', _camera.enterWindowAdjust);
+      _adjustSessionOpen = true;
+    } else {
+      // ignore: avoid_print
+      print('WindowAdjust: skip Adjust:Enter (session still open after light exit)');
+    }
+
+    final live = _live;
+    if (live == null) return;
+
+    // Keep-zone warm session: attach UI only. Never block Feature enter on
+    // preview — LivePreview remounts the existing surface.
+    if (live.isPausedForModeSwitch) {
+      // Concurrent re-enter before exit finished resume — finish resume first.
+      unawaited(live.resumeAfterCameraModeSwitch());
+      return;
+    }
+    if (live.isPreviewing) {
+      if (!live.isPreviewReady) {
+        // ignore: avoid_print
+        print(
+          'WindowAdjust: previewing (briefly unhealthy after Exit) — '
+          'keep session, no reopen',
+        );
+      }
+      return;
+    }
+
+    if (live.isPreviewReady ||
+        live.streamManager.state == VideoStreamState.playing) {
       unawaited(live.startPreview());
       return;
     }
 
     try {
-      await live.startPreview().timeout(const Duration(seconds: 8));
+      await live.startPreview().timeout(const Duration(seconds: 12));
     } on TimeoutException {
-      unawaited(live.startPreview());
+      // Leave the in-flight RTSP open. A second startPreview() dual-pulls :554.
     }
   }
 
@@ -102,7 +141,7 @@ class WindowAdjustController extends ChangeNotifier
 
   @override
   Future<void> exit() async {
-    // Concurrent exits share one flight — Exit_Adjust at most once per enter.
+    // Concurrent exits share one flight — Adjust:Exit at most once per enter.
     final inFlight = _exitInFlight;
     if (inFlight != null) return inFlight;
 
@@ -122,21 +161,58 @@ class WindowAdjustController extends ChangeNotifier
         await _send('Adjust_Continuous:Stop', _camera.adjustContinuousStop);
       }
 
-      // Protocol: Exit_Adjust first, then leave UI. Do not stop MediaMTX /
-      // hard-detach RTSP around this command — that path freezes Camera-X1.
-      // Flag set before await so a second enter-cycle is required to send again.
+      if (!_needsAdjustExit) {
+        // No direction commands — keep camera mode and RTSP warm (same as Record).
+        // ignore: avoid_print
+        print('WindowAdjust: light exit — skip Adjust:Exit');
+        done.complete();
+        return;
+      }
+
+      // Camera stops live RTP during Adjust:Exit mode switch. Keep :554 up
+      // through idle→prerecording, then reopen RTSP (frozen mpv cannot be
+      // saved by drop-buffers — that zeros display).
+      final live = _live;
+      if (live != null && !kIsWeb) {
+        await live.pauseForCameraModeSwitch();
+      }
+
+      // Arm before Exit so we cannot miss idle → prerecording.
+      final modes = _modes;
+      final Future<void> settle = modes == null
+          ? Future<void>.delayed(const Duration(milliseconds: 600))
+          : modes.waitForNext(
+              CameraOperatingMode.prerecording,
+              timeout: const Duration(milliseconds: 2500),
+            );
+
       if (!_exitAdjustSent) {
         _exitAdjustSent = true;
         // ignore: avoid_print
-        print('WindowAdjust Exit_Adjust: send (once per enter)');
-        await _send('Exit_Adjust:', _camera.exitWindowAdjust);
+        print('WindowAdjust Adjust:Exit send (once per enter)');
+        await _send('Adjust:Exit', _camera.exitWindowAdjust);
+        live?.noteAdjustExitSent();
+        _adjustSessionOpen = false;
       } else {
         // ignore: avoid_print
-        print('WindowAdjust Exit_Adjust: skipped (already sent)');
+        print('WindowAdjust Adjust:Exit skipped (already sent)');
       }
 
-      final live = _live;
-      if (live != null) {
+      try {
+        await settle;
+        // ignore: avoid_print
+        print('WindowAdjust: next state_change → prerecording');
+      } on TimeoutException {
+        // ignore: avoid_print
+        print(
+          'WindowAdjust: wait next prerecording timed out '
+          '(have ${modes?.mode.wireName}) — resume anyway',
+        );
+      }
+
+      if (live != null && !kIsWeb) {
+        await live.resumeAfterCameraModeSwitch();
+      } else if (live != null && kIsWeb) {
         await live.stopPreview(releaseRemote: false);
       }
       done.complete();
@@ -153,7 +229,12 @@ class WindowAdjustController extends ChangeNotifier
   }
 
   @override
-  void onCameraEvent(CameraEvent event) {}
+  void onCameraEvent(CameraEvent event) {
+    if (event.type == CameraEventType.connectionLost) {
+      _adjustSessionOpen = false;
+      _needsAdjustExit = false;
+    }
+  }
 
   /// Pointer down on a direction arrow.
   void onDirectionDown(AdjustDirection direction) {
@@ -231,6 +312,9 @@ class WindowAdjustController extends ChangeNotifier
   }
 
   Future<void> _send(String param, Future<void> Function() action) async {
+    if (param != 'Adjust:Enter' && param != 'Adjust:Exit') {
+      _needsAdjustExit = true;
+    }
     _lastParam = param;
     notifyListeners();
     await action();

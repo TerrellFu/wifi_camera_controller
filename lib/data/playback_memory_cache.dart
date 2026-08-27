@@ -79,6 +79,14 @@ class PlaybackMemoryCache {
     ];
   }
 
+  /// Drop folder index only (keep thumbs / download URLs).
+  ///
+  /// Call after a new recording so Playback re-entry re-fetches LS instead of
+  /// painting a pre-record grid and treating paths as "unchanged".
+  static void invalidateIndex() {
+    folders = null;
+  }
+
   static void clear() {
     folders = null;
     _thumbBytes.clear();

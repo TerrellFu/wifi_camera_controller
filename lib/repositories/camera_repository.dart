@@ -4,6 +4,7 @@ import '../models/camera_status.dart';
 import '../models/setting_model.dart';
 import '../models/video_download.dart';
 import '../models/video_model.dart';
+import '../models/wifi_connect_status.dart';
 import '../services/camera_service.dart';
 
 /// UI-facing data entry point.
@@ -24,20 +25,45 @@ class CameraRepository {
   int get offsetY => _offsetY;
   double get zoom => _zoom;
 
-  Future<bool> connect() => _service.connect();
+  Future<bool> connect({
+    void Function(String message)? onProgress,
+    String? cameraWifiSsid,
+    String? cameraWifiPassword,
+    int wifiPollAttempts = 30,
+  }) =>
+      _service.connect(
+        onProgress: onProgress,
+        cameraWifiSsid: cameraWifiSsid,
+        cameraWifiPassword: cameraWifiPassword,
+        wifiPollAttempts: wifiPollAttempts,
+      );
 
   Future<void> disconnect() async {
     await _service.disconnect();
     _recording = false;
   }
 
+  /// Local-only clear after Bridge SSE `connection_lost` (session already gone).
+  void noteSessionLost() {
+    _service.noteSessionLost();
+    _recording = false;
+  }
+
+  Future<WifiConnectStatus> getWifiStatus() => _service.getWifiStatus();
+
+  Future<WifiConnectStatus> reconnectWifi() => _service.reconnectWifi();
+
   Future<CameraModel> getStatus() => _service.getStatus();
 
   Future<CameraStatus?> getCameraStatus() => _service.getCameraStatus();
 
-  Future<void> enterPlayback() => _service.enterPlayback();
+  Future<String?> enterPlayback() => _service.enterPlayback();
 
-  Future<void> exitPlayback() => _service.exitPlayback();
+  Future<String?> exitPlayback() => _service.exitPlayback();
+
+  Future<String?> ensurePrerecording() => _service.ensurePrerecording();
+
+  Future<String?> getOperatingState() => _service.getOperatingState();
 
   Future<List<VideoFolder>> getPlaybackIndex({
     int? offset,
@@ -78,7 +104,17 @@ class CameraRepository {
   Future<void> deleteVideo(String remotePath) =>
       _service.deleteVideo(remotePath);
 
+  Future<void> deleteFolder(String folderPath) =>
+      _service.deleteFolder(folderPath);
+
+  Future<void> enterSettings() => _service.enterSettings();
+
+  Future<void> exitSettings() => _service.exitSettings();
+
   Future<List<SettingModel>> getSettings() => _service.getSettings();
+
+  Future<List<String>> getSettingOptions(String key) =>
+      _service.getSettingOptions(key);
 
   Future<void> setSetting(String key, dynamic value) {
     return _service.setSetting(key, value);
@@ -113,6 +149,8 @@ class CameraRepository {
       _service.adjustContinuousStart(direction);
 
   Future<void> adjustContinuousStop() => _service.adjustContinuousStop();
+
+  Future<void> enterWindowAdjust() => _service.enterWindowAdjust();
 
   Future<void> exitWindowAdjust() => _service.exitWindowAdjust();
 

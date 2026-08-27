@@ -1,7 +1,7 @@
 name: camera_bridge
 description: Local HTTP ↔ TCP JSON bridge for Camera-X1 Session (Flutter Web).
 publish_to: "none"
-version: 0.4.2
+version: 0.5.0
 
 environment:
   sdk: ^3.5.0
@@ -9,6 +9,8 @@ environment:
 dependencies:
   shelf: ^1.4.2
   shelf_router: ^1.1.4
+  camera_protocol:
+    path: ../../packages/camera_protocol
 
 dev_dependencies:
   lints: ^5.0.0

@@ -9,8 +9,13 @@ class AppKeys {
   static const homeCameraImage = Key('home_camera_image');
   static const homeRecordFeature = Key('home_record_feature');
   static const homePlaybackFeature = Key('home_playback_feature');
+  static const homeSettingsFeature = Key('home_settings_feature');
   static const homeConnect = Key('home_connect');
   static const homeConnectionLabel = Key('home_connection_label');
+  static const connectPage = Key('connect_page');
+
+  static const settingsPage = Key('settings_page');
+  static const settingsBack = Key('settings_back');
 
   static const recordPage = Key('record_page');
   static const recordBack = Key('record_back');

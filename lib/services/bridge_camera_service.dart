@@ -10,10 +10,13 @@ import '../models/camera_status.dart';
 import '../models/setting_model.dart';
 import '../models/video_download.dart';
 import '../models/video_model.dart';
+import '../models/wifi_connect_status.dart';
 import 'camera_service.dart';
 
 /// Real Session + Status via Windows Camera Bridge (HTTP → TCP JSON).
 class BridgeCameraService implements CameraService {
+  BridgeCameraService();
+
   CameraModel _camera = CameraModel(
     id: 'camera-x1',
     name: 'Camera-X1',
@@ -38,22 +41,75 @@ class BridgeCameraService implements CameraService {
   Uri get _recordStopUri =>
       Uri.parse('${CameraConfig.bridgeBaseUrl}/record/stop');
   Uri get _adjustUri => Uri.parse('${CameraConfig.bridgeBaseUrl}/adjust');
+  Uri get _settingsEnterUri =>
+      Uri.parse('${CameraConfig.bridgeBaseUrl}/settings/enter');
+  Uri get _settingsExitUri =>
+      Uri.parse('${CameraConfig.bridgeBaseUrl}/settings/exit');
+  Uri get _settingsUri => Uri.parse('${CameraConfig.bridgeBaseUrl}/settings');
   Uri get _playbackEnterUri =>
       Uri.parse('${CameraConfig.bridgeBaseUrl}/playback/enter');
   Uri get _playbackExitUri =>
       Uri.parse('${CameraConfig.bridgeBaseUrl}/playback/exit');
+  Uri get _ensurePrerecordingUri =>
+      Uri.parse('${CameraConfig.bridgeBaseUrl}/camera/ensure_prerecording');
   Uri get _playbackVideosUri =>
       Uri.parse('${CameraConfig.bridgeBaseUrl}/playback/videos');
   Uri get _playbackIndexUri =>
       Uri.parse('${CameraConfig.bridgeBaseUrl}/playback/index');
+  Uri get _wifiUri => Uri.parse('${CameraConfig.bridgeBaseUrl}/wifi');
+  Uri get _wifiReconnectUri =>
+      Uri.parse('${CameraConfig.bridgeBaseUrl}/wifi/reconnect');
 
   @override
-  Future<bool> connect() async {
+  Future<WifiConnectStatus> getWifiStatus() async {
+    try {
+      final response =
+          await http.get(_wifiUri).timeout(const Duration(seconds: 8));
+      final body = _decodeMap(response.body);
+      if (body['success'] != true && body['known'] == null) {
+        throw StateError(body['error']?.toString() ?? 'Wi‑Fi status failed');
+      }
+      return WifiConnectStatus.fromJson(body);
+    } on Exception catch (error) {
+      throw StateError(
+        'Camera Bridge unreachable at ${CameraConfig.bridgeBaseUrl}. '
+        'Start tools/camera_bridge/start_bridge.bat. ($error)',
+      );
+    }
+  }
+
+  @override
+  Future<WifiConnectStatus> reconnectWifi() async {
+    try {
+      final response = await http
+          .post(_wifiReconnectUri)
+          .timeout(const Duration(seconds: 40));
+      final body = _decodeMap(response.body);
+      if (body['success'] != true) {
+        throw StateError(body['error']?.toString() ?? 'Wi‑Fi reconnect failed');
+      }
+      // Refresh full snapshot after reconnect.
+      return getWifiStatus();
+    } on StateError {
+      rethrow;
+    } on Exception catch (error) {
+      throw StateError('Wi‑Fi reconnect failed: $error');
+    }
+  }
+
+  @override
+  Future<bool> connect({
+    void Function(String message)? onProgress,
+    String? cameraWifiSsid,
+    String? cameraWifiPassword,
+    int wifiPollAttempts = 30,
+  }) async {
     late final http.Response response;
     try {
+      onProgress?.call('Connecting…');
       response = await http
           .post(_connectUri)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 180));
     } on Exception catch (error) {
       _sessionToken = null;
       _camera = _camera.copyWith(
@@ -63,6 +119,21 @@ class BridgeCameraService implements CameraService {
         'Camera Bridge unreachable at ${CameraConfig.bridgeBaseUrl}. '
         'Start tools/camera_bridge/start_bridge.bat. ($error)',
       );
+    }
+
+    // Another Connect is already running — wait for /session.
+    if (response.statusCode == 409) {
+      onProgress?.call('Connect already in progress…');
+      print('Bridge Connect in progress — waiting for /session');
+      final end = DateTime.now().add(const Duration(seconds: 180));
+      while (DateTime.now().isBefore(end)) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        final status = await getStatus();
+        if (status.connectionStatus == CameraConnectionStatus.connected) {
+          return true;
+        }
+      }
+      throw StateError('Connect already in progress — timed out waiting');
     }
 
     final body = _decodeMap(response.body);
@@ -86,17 +157,22 @@ class BridgeCameraService implements CameraService {
   }
 
   @override
+  void noteSessionLost() {
+    _sessionToken = null;
+    PlaybackMemoryCache.clear();
+    _camera = _camera.copyWith(
+      connectionStatus: CameraConnectionStatus.disconnected,
+    );
+  }
+
+  @override
   Future<void> disconnect() async {
     try {
       await http
           .post(_disconnectUri)
           .timeout(const Duration(seconds: 12));
     } finally {
-      _sessionToken = null;
-      PlaybackMemoryCache.clear();
-      _camera = _camera.copyWith(
-        connectionStatus: CameraConnectionStatus.disconnected,
-      );
+      noteSessionLost();
     }
   }
 
@@ -162,14 +238,14 @@ class BridgeCameraService implements CameraService {
   }
 
   @override
-  Future<void> enterPlayback() async {
+  Future<String?> enterPlayback() async {
     // ignore: avoid_print
     print('POST /playback/enter');
     late final http.Response response;
     try {
       response = await http
           .post(_playbackEnterUri)
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 20));
     } on Exception catch (error) {
       throw StateError('Playback enter failed: $error');
     }
@@ -179,25 +255,76 @@ class BridgeCameraService implements CameraService {
         body['error']?.toString() ?? 'Playback enter failed',
       );
     }
+    return _stateFromBody(body, fallback: 'idle');
   }
 
   @override
-  Future<void> exitPlayback() async {
+  Future<String?> exitPlayback() async {
     // ignore: avoid_print
     print('POST /playback/exit');
     try {
       final response = await http
           .post(_playbackExitUri)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 20));
       final body = _decodeMap(response.body);
       if (body['success'] != true) {
         // ignore: avoid_print
         print('Playback exit error: ${body['error']}');
+        throw StateError(
+          body['error']?.toString() ?? 'Playback exit failed',
+        );
       }
+      return _stateFromBody(body, fallback: 'prerecording');
     } on Exception catch (error) {
       // ignore: avoid_print
       print('Playback exit failed: $error');
+      rethrow;
     }
+  }
+
+  @override
+  Future<String?> ensurePrerecording() async {
+    // ignore: avoid_print
+    print('POST /camera/ensure_prerecording');
+    late final http.Response response;
+    try {
+      response = await http
+          .post(_ensurePrerecordingUri)
+          .timeout(const Duration(seconds: 20));
+    } on Exception catch (error) {
+      throw StateError('ensure_prerecording failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(
+        body['error']?.toString() ?? 'ensure_prerecording failed',
+      );
+    }
+    return _stateFromBody(body, fallback: 'prerecording');
+  }
+
+  @override
+  Future<String?> getOperatingState() async {
+    try {
+      final response = await http
+          .get(Uri.parse('${CameraConfig.bridgeBaseUrl}/camera/state'))
+          .timeout(const Duration(seconds: 4));
+      final body = _decodeMap(response.body);
+      if (body['success'] != true) return null;
+      final state = body['state'];
+      if (state == null) return null;
+      final text = '$state'.trim();
+      return text.isEmpty ? null : text;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _stateFromBody(Map<String, dynamic> body, {required String fallback}) {
+    final state = body['state'];
+    if (state == null) return fallback;
+    final text = '$state'.trim();
+    return text.isEmpty ? fallback : text;
   }
 
   @override
@@ -236,8 +363,25 @@ class BridgeCameraService implements CameraService {
         body['error']?.toString() ?? 'Playback index failed',
       );
     }
+    // Expose completeness for callers that want to skip a redundant full LS.
+    final complete = body['listing_complete'];
+    if (complete is bool) {
+      lastPlaybackIndexComplete = complete;
+    } else {
+      // Fallback: viewport probe cap — fewer results means complete listing.
+      final folders = _parseFolders(body['folders']);
+      final n = folders.fold<int>(0, (s, f) => s + f.videos.length);
+      lastPlaybackIndexComplete = n < 36;
+      return folders;
+    }
     return _parseFolders(body['folders']);
   }
+
+  /// Set by the latest [getPlaybackIndex] response (`listing_complete`).
+  bool lastPlaybackIndexComplete = true;
+
+  @override
+  bool? get playbackIndexListingComplete => lastPlaybackIndexComplete;
 
   @override
   Future<List<VideoFolder>> getVideos({
@@ -421,6 +565,33 @@ class BridgeCameraService implements CameraService {
     }
   }
 
+  @override
+  Future<void> deleteFolder(String folderPath) async {
+    if (folderPath.isEmpty) {
+      throw StateError('Missing folder path');
+    }
+    final uri =
+        Uri.parse('${CameraConfig.bridgeBaseUrl}/playback/delete_folder');
+    // ignore: avoid_print
+    print('POST /playback/delete_folder path=$folderPath');
+    late final http.Response response;
+    try {
+      response = await http
+          .post(
+            uri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({'path': folderPath}),
+          )
+          .timeout(const Duration(seconds: 30));
+    } on Exception catch (error) {
+      throw StateError('Delete folder failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(body['error']?.toString() ?? 'Delete folder failed');
+    }
+  }
+
   List<VideoFolder> _parseFolders(Object? raw) {
     if (raw is! List) return const [];
     final folders = <VideoFolder>[];
@@ -462,10 +633,112 @@ class BridgeCameraService implements CameraService {
   }
 
   @override
-  Future<List<SettingModel>> getSettings() async => const [];
+  Future<void> enterSettings() async {
+    late final http.Response response;
+    try {
+      response = await http
+          .post(_settingsEnterUri)
+          .timeout(const Duration(seconds: 15));
+    } on Exception catch (error) {
+      throw StateError('Settings enter failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(body['error']?.toString() ?? 'Settings enter failed');
+    }
+  }
 
   @override
-  Future<void> setSetting(String key, dynamic value) async {}
+  Future<void> exitSettings() async {
+    late final http.Response response;
+    try {
+      response = await http
+          .post(_settingsExitUri)
+          .timeout(const Duration(seconds: 15));
+    } on Exception catch (error) {
+      throw StateError('Settings exit failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(body['error']?.toString() ?? 'Settings exit failed');
+    }
+  }
+
+  @override
+  Future<List<SettingModel>> getSettings() async {
+    late final http.Response response;
+    try {
+      response = await http.get(_settingsUri).timeout(const Duration(seconds: 15));
+    } on Exception catch (error) {
+      throw StateError('Get settings failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(body['error']?.toString() ?? 'Get settings failed');
+    }
+    final raw = body['settings'];
+    if (raw is! List) return const [];
+    final out = <SettingModel>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final key = '${item['key'] ?? ''}'.trim();
+      if (key.isEmpty) continue;
+      final value = '${item['value'] ?? ''}'.trimRight();
+      final isDeviceName = key == 'Device Name';
+      out.add(
+        SettingModel(
+          key: key,
+          name: key,
+          value: value,
+          type: isDeviceName ? SettingType.text : SettingType.choice,
+        ),
+      );
+    }
+    return out;
+  }
+
+  @override
+  Future<List<String>> getSettingOptions(String key) async {
+    final uri = _settingsUri.replace(
+      path: '${_settingsUri.path}/options',
+      queryParameters: {'key': key},
+    );
+    late final http.Response response;
+    try {
+      response = await http.get(uri).timeout(const Duration(seconds: 15));
+    } on Exception catch (error) {
+      throw StateError('Get setting options failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(
+        body['error']?.toString() ?? 'Get setting options failed',
+      );
+    }
+    final raw = body['options'];
+    if (raw is! List) return const [];
+    return raw.map((e) => '$e').where((e) => e.isNotEmpty).toList();
+  }
+
+  @override
+  Future<void> setSetting(String key, dynamic value) async {
+    late final http.Response response;
+    try {
+      response = await http
+          .post(
+            _settingsUri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({'key': key, 'value': '$value'}),
+          )
+          .timeout(const Duration(seconds: 15));
+    } on Exception catch (error) {
+      throw StateError('Set setting failed: $error');
+    }
+    final body = _decodeMap(response.body);
+    if (body['success'] != true) {
+      throw StateError(body['error']?.toString() ?? 'Set setting failed');
+    }
+  }
 
   @override
   Future<void> startRecord() async {
@@ -473,7 +746,7 @@ class BridgeCameraService implements CameraService {
     try {
       response = await http
           .post(_recordStartUri)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 20));
     } on Exception catch (error) {
       throw StateError('Record start failed: $error');
     }
@@ -481,6 +754,8 @@ class BridgeCameraService implements CameraService {
     if (body['success'] != true) {
       throw StateError(body['error']?.toString() ?? 'Record start failed');
     }
+    // Camera notify arrives via Bridge SSE (`GET /events`). Bridge already
+    // waited for `starting_video_record` before returning success.
   }
 
   @override
@@ -489,7 +764,7 @@ class BridgeCameraService implements CameraService {
     try {
       response = await http
           .post(_recordStopUri)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 20));
     } on Exception catch (error) {
       throw StateError('Record stop failed: $error');
     }
@@ -497,6 +772,7 @@ class BridgeCameraService implements CameraService {
     if (body['success'] != true) {
       throw StateError(body['error']?.toString() ?? 'Record stop failed');
     }
+    // Completion notify via SSE; HTTP `event` body is no longer relayed.
     final param = body['param'];
     if (param == null) return null;
     final text = '$param';
@@ -516,7 +792,10 @@ class BridgeCameraService implements CameraService {
       _postAdjust('Adjust_Continuous:Stop');
 
   @override
-  Future<void> exitWindowAdjust() => _postAdjust('Exit_Adjust:');
+  Future<void> enterWindowAdjust() => _postAdjust('Adjust:Enter');
+
+  @override
+  Future<void> exitWindowAdjust() => _postAdjust('Adjust:Exit');
 
   Future<void> _postAdjust(String param) async {
     // ignore: avoid_print

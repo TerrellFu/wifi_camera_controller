@@ -10,6 +10,7 @@ import '../services/video_stream_service.dart';
 import '../state/camera_event_manager.dart';
 import '../state/camera_feature_manager.dart';
 import '../state/camera_live_manager.dart';
+import '../state/camera_mode_manager.dart';
 import '../state/camera_status_manager.dart';
 import '../state/record_manager.dart';
 import '../state/video_player_manager.dart';
@@ -39,6 +40,7 @@ class AppDependencies {
 
   static CameraEventService? _cameraEventService;
   static CameraEventManager? _cameraEventManager;
+  static CameraModeManager? _cameraModeManager;
 
   static CameraService get cameraService {
     return _cameraService ??= MockCameraService();
@@ -49,7 +51,10 @@ class AppDependencies {
   }
 
   static CameraStatusManager get statusManager {
-    return _statusManager ??= CameraStatusManager(camera);
+    return _statusManager ??= CameraStatusManager(
+      camera,
+      eventManager: cameraEventManager,
+    );
   }
 
   static VideoStreamService get videoStreamService {
@@ -69,10 +74,12 @@ class AppDependencies {
   }
 
   static CameraLiveManager get cameraLiveManager {
-    return _cameraLiveManager ??= CameraLiveManager(
+    final live = _cameraLiveManager ??= CameraLiveManager(
       streamManager: videoStreamManager,
       playerManager: videoPlayerManager,
     );
+    live.bindModeManager(cameraModeManager);
+    return live;
   }
 
   static CameraEventService get cameraEventService {
@@ -85,11 +92,19 @@ class AppDependencies {
     );
   }
 
+  static CameraModeManager get cameraModeManager {
+    return _cameraModeManager ??= CameraModeManager(
+      eventManager: cameraEventManager,
+      camera: camera,
+    );
+  }
+
   static CameraFeatureManager get cameraFeatureManager {
     return _cameraFeatureManager ??= CameraFeatureManager(
       liveManager: cameraLiveManager,
       eventManager: cameraEventManager,
       cameraService: cameraService,
+      modeManager: cameraModeManager,
       mockEventService: cameraEventService is MockCameraEventService
           ? cameraEventService as MockCameraEventService
           : null,
@@ -109,25 +124,50 @@ class AppDependencies {
     _statusManager = null;
     _cameraFeatureManager?.dispose();
     _cameraFeatureManager = null;
+    _cameraModeManager?.dispose();
+    _cameraModeManager = null;
     _disposeEvents();
 
-    if (cameraService != null) {
-      _cameraService = cameraService;
-      _cameraRepository = CameraRepository(cameraService);
-      _statusManager = CameraStatusManager(_cameraRepository!);
-    } else if (cameraRepository != null) {
-      _cameraRepository = cameraRepository;
-      _statusManager = CameraStatusManager(_cameraRepository!);
-    } else {
-      _cameraService = null;
-      _cameraRepository = null;
-    }
-
+    // Prefer an explicit event service; otherwise match the camera transport.
     _cameraEventService = cameraEventService ??
         (cameraService is BridgeCameraService
             ? BridgeCameraEventService()
             : MockCameraEventService());
     _cameraEventManager = CameraEventManager(service: _cameraEventService);
+
+    if (cameraService != null) {
+      _cameraService = cameraService;
+      _cameraRepository = CameraRepository(cameraService);
+      _statusManager = CameraStatusManager(
+        _cameraRepository!,
+        eventManager: _cameraEventManager,
+      );
+    } else if (cameraRepository != null) {
+      _cameraRepository = cameraRepository;
+      _statusManager = CameraStatusManager(
+        _cameraRepository!,
+        eventManager: _cameraEventManager,
+      );
+    } else {
+      _cameraService = null;
+      _cameraRepository = null;
+    }
+
+    _cameraModeManager = CameraModeManager(
+      eventManager: _cameraEventManager!,
+      camera: camera,
+    );
+    _cameraLiveManager?.bindModeManager(_cameraModeManager!);
+  }
+
+  /// Start SSE / event listening after app init.
+  ///
+  /// Mode stays unknown until connect `syncFromCamera` (msg_id 11) or SSE
+  /// `state_change` — do not invent prerecording at startup.
+  static Future<void> startCameraEvents() async {
+    await cameraEventManager.start();
+    // Battery listens on the same EventManager (one Bridge EventSource).
+    statusManager.bindEventManager(cameraEventManager);
   }
 
   static void configureVideo({
@@ -155,6 +195,11 @@ class AppDependencies {
       streamManager: _videoStreamManager!,
       playerManager: _videoPlayerManager!,
     );
+    // Mode manager may already exist from Control Plane configure().
+    final mode = _cameraModeManager;
+    if (mode != null) {
+      _cameraLiveManager!.bindModeManager(mode);
+    }
     _recordManager = RecordManager();
   }
 
@@ -163,11 +208,7 @@ class AppDependencies {
     _cameraEventManager = null;
     final service = _cameraEventService;
     _cameraEventService = null;
-    if (service is MockCameraEventService) {
-      service.dispose();
-    } else if (service is BridgeCameraEventService) {
-      service.dispose();
-    }
+    service?.dispose();
   }
 
   static void useBridgeCamera() {

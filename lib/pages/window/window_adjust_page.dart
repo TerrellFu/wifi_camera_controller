@@ -40,6 +40,9 @@ class _WindowAdjustPageState extends State<WindowAdjustPage> {
     _features = AppDependencies.cameraFeatureManager;
     _live = AppDependencies.cameraLiveManager;
     _window = _features.windowAdjustController;
+    // Do not beginAwaitingFreshFrame here — Record→Adjust keeps a healthy
+    // warm RTSP session; forced flush caused a useless spinner. LivePreview
+    // arms await only when the session is missing/stale.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_enter());
     });
@@ -80,7 +83,7 @@ class _WindowAdjustPageState extends State<WindowAdjustPage> {
     if (mounted) setState(() {});
   }
 
-  /// Exit: `Exit_Adjust` first, then local preview teardown + pop.
+  /// Exit: light exit when no adjust commands; else pause → Adjust:Exit → resume → pop.
   Future<void> _handleBack() async {
     if (_leaving) return;
     _leaving = true;
@@ -88,23 +91,20 @@ class _WindowAdjustPageState extends State<WindowAdjustPage> {
     try {
       await _features.requestExit().timeout(const Duration(seconds: 30));
     } catch (_) {}
+    // Controller already waited for state_change→prerecording before resume.
     if (mounted) Navigator.of(context).pop();
   }
 
   Widget _previewSurface({required bool showBorder, required bool showStatus}) {
-    return ListenableBuilder(
-      listenable: _window,
-      builder: (context, _) {
-        return _WindowPreviewFrame(
-          statusLabel: showStatus ? _window.statusLabel : null,
-          toastMessage: _toastMessage,
-          showBorder: showBorder,
-          child: LivePreviewWidget(
-            liveManager: _live,
-            borderRadius: 0,
-          ),
-        );
-      },
+    return _WindowPreviewFrame(
+      toastMessage: _toastMessage,
+      showBorder: showBorder,
+      window: _window,
+      showStatus: showStatus,
+      child: LivePreviewWidget(
+        liveManager: _live,
+        borderRadius: 0,
+      ),
     );
   }
 
@@ -260,15 +260,17 @@ class _WindowAdjustPageState extends State<WindowAdjustPage> {
 class _WindowPreviewFrame extends StatelessWidget {
   const _WindowPreviewFrame({
     required this.child,
-    this.statusLabel,
+    required this.window,
+    required this.showStatus,
     this.toastMessage,
     this.showBorder = true,
   });
 
-  final String? statusLabel;
   final String? toastMessage;
   final Widget child;
   final bool showBorder;
+  final bool showStatus;
+  final WindowAdjustController window;
 
   @override
   Widget build(BuildContext context) {
@@ -276,30 +278,39 @@ class _WindowPreviewFrame extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         child,
-        if (statusLabel != null && statusLabel!.isNotEmpty)
-          Positioned(
-            left: 10,
-            top: 10,
-            child: PointerInterceptor(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Text(
-                    statusLabel!,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+        if (showStatus)
+          ListenableBuilder(
+            listenable: window,
+            builder: (context, _) {
+              final label = window.statusLabel;
+              if (label.isEmpty) return const SizedBox.shrink();
+              return Positioned(
+                left: 10,
+                top: 10,
+                child: PointerInterceptor(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         if (toastMessage != null)
           Center(

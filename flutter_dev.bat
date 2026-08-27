@@ -46,13 +46,35 @@ rem Default target: Chrome Web Phone Shell when no args.
 set "ARGS=%*"
 if "%~1"=="" set "ARGS=-d chrome"
 
-rem Camera AP has no Internet:
-rem   --no-web-resources-cdn  use local CanvasKit
-rem   --no-pub                skip pub get (needs network)
+rem Phone Shell window: slightly larger than phone frame (override with env).
+if not defined SHELL_WINDOW_W set "SHELL_WINDOW_W=480"
+if not defined SHELL_WINDOW_H set "SHELL_WINDOW_H=980"
+
+rem Camera AP has no Internet.
 set "EXTRA_FLAGS=--no-web-resources-cdn --no-pub"
+
+rem Detect Chrome target.
+set "USE_CHROME="
+echo.%ARGS% | findstr /I /C:"-d chrome" /C:"--device chrome" /C:"-dchrome" >nul
+if not errorlevel 1 set "USE_CHROME=1"
+
+if defined USE_CHROME (
+  rem Clear a stale wrapper from earlier attempts.
+  set "CHROME_EXECUTABLE="
+  rem Do NOT pass --window-size via --web-browser-flag: Flutter splits on commas
+  rem and Chrome opens bare "980" as http://0.0.3.212/.
+  rem Do NOT replace CHROME_EXECUTABLE with a wrapper: Flutter then fails reading
+  rem profile tmp files under flutter_tools_chrome_device.
+  rem Instead: normal Chrome launch + background resize of the Phone Shell window.
+  set "EXTRA_FLAGS=%EXTRA_FLAGS% --web-hostname=localhost"
+  start "PhoneShellResize" /min powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\resize_phone_shell_chrome.ps1" -Width %SHELL_WINDOW_W% -Height %SHELL_WINDOW_H%
+)
 
 echo.
 echo Running: "%FLUTTER%" run %ARGS% %EXTRA_FLAGS%
+if defined USE_CHROME (
+  echo Phone Shell window target: %SHELL_WINDOW_W%x%SHELL_WINDOW_H% ^(post-launch resize^)
+)
 echo.
 call "%FLUTTER%" run %ARGS% %EXTRA_FLAGS%
 exit /b %ERRORLEVEL%

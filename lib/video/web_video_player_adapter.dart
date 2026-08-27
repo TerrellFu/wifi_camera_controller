@@ -21,15 +21,48 @@ class WebVideoPlayerAdapter implements VideoPlayerAdapter {
 
   final MediaBridgeClient _bridge;
 
+  final GlobalKey _rtcHostKey = GlobalKey();
+
   WebVideoPlayerUiState _uiState = WebVideoPlayerUiState.waitingBridge;
   bool _wantPlay = false;
   String? _error;
   Timer? _pollTimer;
   VoidCallback? _onChanged;
 
+  @override
+  VoidCallback? onVideoState;
+
+  @override
+  VoidCallback? onNeedsSessionRecover;
+
+  @override
+  bool get hasRenderedFrame => _uiState == WebVideoPlayerUiState.playing;
+
+  @override
+  bool get isDisplayHealthy => _uiState == WebVideoPlayerUiState.playing;
+
+  @override
+  void beginAwaitingFreshFrame() {
+    onVideoState?.call();
+  }
+
+  @override
+  Future<void> pauseForCameraModeSwitch() async {
+    // Web MediaMTX path is unchanged; Adjust exit stops preview separately.
+  }
+
+  @override
+  Future<void> resumeAfterCameraModeSwitch() async {}
+
+  @override
+  bool get isPausedForModeSwitch => false;
+
   WebVideoPlayerUiState get uiState => _uiState;
 
-  void _emit() => _onChanged?.call();
+  void _emit() {
+    _onChanged?.call();
+    onVideoState?.call();
+  }
 
   void _setUi(WebVideoPlayerUiState next, {String? error}) {
     if (_uiState == next && _error == error) return;
@@ -61,6 +94,11 @@ class WebVideoPlayerAdapter implements VideoPlayerAdapter {
     }
 
     if (!status.available) {
+      // Keep a live WHEP iframe. Unmounting it drops the MediaMTX reader and
+      // sourceOnDemand SETUP-replays :554 — Camera-X1 dies around 15–40s.
+      if (_wantPlay && _uiState == WebVideoPlayerUiState.playing) {
+        return;
+      }
       _setUi(
         WebVideoPlayerUiState.waitingBridge,
         error: status.detail ?? 'Web Media Bridge not available',
@@ -91,9 +129,8 @@ class WebVideoPlayerAdapter implements VideoPlayerAdapter {
   @override
   Future<void> play() async {
     _wantPlay = true;
-    // Re-attach MediaMTX → camera RTSP if a previous stopPreview detached it.
-    await _bridge.startRtspPull();
-    // Show WHEP iframe — real latency is WebRTC/RTSP, not status.
+    // MediaMTX already holds the one camera RTSP TCP (sourceOnDemand: no).
+    // POST /rtsp/start replaces that path → SETUP-replay → Camera-X1 dies.
     _setUi(WebVideoPlayerUiState.playing);
     _startPolling();
     unawaited(_refreshBridgeStatus());
@@ -120,8 +157,8 @@ class WebVideoPlayerAdapter implements VideoPlayerAdapter {
 
   @override
   Future<void> releaseRemoteSource() async {
-    // Actually disconnect MediaMTX RTSP pull from the camera (not just UI).
-    await _bridge.stopRtspPull();
+    // Do not POST /rtsp/stop. MediaMTX path replace → publisher is a TCP RST
+    // on :554 and freezes Camera-X1. Chrome only owns the WebRTC viewer.
   }
 
   @override
@@ -198,12 +235,12 @@ class _WebVideoPlayerViewState extends State<_WebVideoPlayerView> {
         }
         return ClipRRect(
           borderRadius: BorderRadius.circular(0),
-          child: const Stack(
+          child: Stack(
             fit: StackFit.expand,
             children: [
-              ColoredBox(color: AppColors.preview),
+              const ColoredBox(color: AppColors.preview),
               SizedBox.expand(
-                child: webrtc_view.WebRtcPlayerHost(),
+                child: webrtc_view.WebRtcPlayerHost(key: adapter._rtcHostKey),
               ),
             ],
           ),

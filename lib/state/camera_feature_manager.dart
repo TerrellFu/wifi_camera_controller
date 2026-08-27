@@ -12,6 +12,7 @@ import '../services/camera_service.dart';
 import '../services/mock_camera_event_service.dart';
 import 'camera_event_manager.dart';
 import 'camera_live_manager.dart';
+import 'camera_mode_manager.dart';
 
 /// Owns the current Camera Feature lifecycle.
 ///
@@ -22,6 +23,7 @@ class CameraFeatureManager extends ChangeNotifier {
     this._liveManager,
     this._eventManager,
     this._cameraService,
+    this._modeManager,
     this._mockEventService,
   }) {
     final events = _eventManager;
@@ -33,6 +35,7 @@ class CameraFeatureManager extends ChangeNotifier {
   final CameraLiveManager? _liveManager;
   final CameraEventManager? _eventManager;
   final CameraService? _cameraService;
+  final CameraModeManager? _modeManager;
   final MockCameraEventService? _mockEventService;
 
   CameraFeatureController? _current;
@@ -78,6 +81,7 @@ class CameraFeatureManager extends ChangeNotifier {
     final created = WindowAdjustController(
       cameraService: camera,
       liveManager: _liveManager,
+      modeManager: _modeManager,
     );
     _windowAdjustController = created;
     return created;
@@ -96,7 +100,10 @@ class CameraFeatureManager extends ChangeNotifier {
   void _dispatchCameraEvent(CameraEvent event) {
     final feature = _current;
     if (feature == null) return;
+    // Include entering: preview warm-up can still be running when REC is shown
+    // after enter timeout, and record notifications must not be dropped.
     if (_state != CameraFeatureState.active &&
+        _state != CameraFeatureState.entering &&
         _state != CameraFeatureState.exiting) {
       return;
     }

@@ -12,13 +12,27 @@ e2e_record.cmd
 e2e_record.cmd 10
 ```
 
+## Wi‑Fi drop / reconnect (UI-linked)
+
+Each round: Connect UI (Wi‑Fi + START_SESSION) → `netsh wlan disconnect` →
+wait Bridge session lost + Home not Connected → rejoin camera AP → Connect again.
+
+```text
+e2e_wifi_drop.cmd
+e2e_wifi_drop.cmd 20
+```
+
+Requires a saved Windows WLAN profile for the camera AP and Bridge `known` SSID
+(Connect once successfully first). Env: `ITERS`, `SESSION_LOST_TIMEOUT_MS`,
+`WIFI_REJOIN_TIMEOUT_MS`, `CONNECT_TIMEOUT_MS`.
+
 ## Playback lifecycle (UI-linked)
 
 Full flow × 10 outer rounds (each screen holds **3 seconds**):
 
 1. Home → Connect → Disconnect → wait **2s** → Connect → Home  
 2. Playback → clear all videos  
-3. Record: `POST /camera/clock` for **10** dates × N clips each  
+3. Record: `POST /camera/clock` oldest→newest (**10** days ago first, then …, then base) × N clips each  
 4. Playback: random download / play × **10**  
 5. Random bulk delete **20**, verify count  
 6. One-by-one delete, verify list shrinks  
@@ -37,6 +51,11 @@ e2e_playback_lifecycle.cmd
 ```
 
 Env overrides: `OUTER_ROUNDS`, `DATES`, `VIDEOS_PER_DATE`, `HOLD_MS`,
+`TAP_HOLD_MS` (default 300 — toolbar/dialog down→up; keep under 500ms),
+`SELECT_HOLD_MS` (default 50 — list/grid select; longer loses to ScrollView),
+`POST_TAP_MS` (default 500 — pause after each release so actions are easy to follow),
+`SHELL_WINDOW_W`/`SHELL_WINDOW_H` (default 480×980 outer Chrome window; same for
+fr.cmd and E2E; page content follows the window so Phone Shell is not clipped),
 `RECORD_MS`, `DISCONNECT_WAIT_MS` (default 2000), `PLAY_SAMPLES`,
 `BULK_DELETE`, `SMOKE=1`.
 

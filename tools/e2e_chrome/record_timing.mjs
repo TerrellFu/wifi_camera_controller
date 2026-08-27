@@ -8,12 +8,21 @@
  */
 import fs from 'node:fs';
 import puppeteer from 'puppeteer-core';
+import {
+  SHELL_WINDOW_H,
+  SHELL_WINDOW_W,
+  mousePress,
+  pageViewportSize,
+  phoneShellLaunchOptions,
+  sleep as helperSleep,
+  waitForFlutterUi,
+} from './chrome_helpers.mjs';
 
 const APP_URL = process.env.APP_URL || 'http://localhost:7357/';
 const ITERS = Number(process.env.ITERS || 10);
 const ENTER_TIMEOUT_MS = Number(process.env.ENTER_TIMEOUT_MS || 60000);
 const EXIT_TIMEOUT_MS = Number(process.env.EXIT_TIMEOUT_MS || 30000);
-const UI_TIMEOUT_MS = Number(process.env.UI_TIMEOUT_MS || 90000);
+const UI_TIMEOUT_MS = Number(process.env.UI_TIMEOUT_MS || 180000);
 const PREVIEW_TIMEOUT_MS = Number(process.env.PREVIEW_TIMEOUT_MS || 60000);
 /** Stay on Record after preview is visible, before tapping Back. */
 const HOLD_AFTER_PREVIEW_MS = Number(process.env.HOLD_AFTER_PREVIEW_MS || 5000);
@@ -21,7 +30,7 @@ const HOLD_AFTER_PREVIEW_MS = Number(process.env.HOLD_AFTER_PREVIEW_MS || 5000);
 const HOLD_AFTER_HOME_MS = Number(process.env.HOLD_AFTER_HOME_MS || 5000);
 
 function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
+  return helperSleep(ms);
 }
 
 function findChrome() {
@@ -36,69 +45,6 @@ function findChrome() {
   }
   throw new Error(
     'Chrome not found. Set CHROME_PATH to chrome.exe, or install Google Chrome.',
-  );
-}
-
-async function pageProbe(page) {
-  return page.evaluate(() => {
-    const body = document.body;
-    return {
-      url: location.href,
-      title: document.title,
-      flutterView: !!document.querySelector('flutter-view'),
-      glass: !!document.querySelector('flt-glass-pane'),
-      canvas: document.querySelectorAll('canvas').length,
-      semantics: !!document.querySelector('flt-semantics-host'),
-      runMain: typeof window.$dartRunMain,
-      bodyLen: body ? body.innerHTML.length : 0,
-    };
-  });
-}
-
-async function tryForceDartMain(page) {
-  return page.evaluate(() => {
-    try {
-      if (typeof window.$dartRunMain === 'function') {
-        window.$dartRunMain();
-        return 'called $dartRunMain';
-      }
-      return 'no $dartRunMain yet';
-    } catch (e) {
-      return `error: ${e && e.message ? e.message : e}`;
-    }
-  });
-}
-
-async function waitForFlutterUi(page, timeoutMs) {
-  console.log('[chrome_e2e] waiting for Flutter UI (flutter-view / glass)…');
-  const end = Date.now() + timeoutMs;
-  let n = 0;
-  let lastForceAt = 0;
-  while (Date.now() < end) {
-    n += 1;
-    const info = await pageProbe(page);
-    if (n === 1 || n % 3 === 0) {
-      console.log(
-        `  [${n}] view=${info.flutterView} glass=${info.glass} canvas=${info.canvas} runMain=${info.runMain}`,
-      );
-    }
-    if (info.flutterView || info.glass || info.canvas > 0) {
-      console.log('[chrome_e2e] Flutter UI detected.');
-      return info;
-    }
-    // DDC may expose $dartRunMain before libraries are ready — retry force start.
-    if (info.runMain === 'function' && Date.now() - lastForceAt > 4000) {
-      const result = await tryForceDartMain(page);
-      console.log(`[chrome_e2e] force start: ${result}`);
-      lastForceAt = Date.now();
-      await sleep(1500);
-      continue;
-    }
-    await sleep(1000);
-  }
-  const last = await pageProbe(page);
-  throw new Error(
-    `Timeout waiting for Flutter UI. Last probe: ${JSON.stringify(last)}`,
   );
 }
 
@@ -149,7 +95,7 @@ async function tapButton(page, matcher, labelForError) {
   console.log(
     `[chrome_e2e] tap "${hit.label || labelForError}" @ ${Math.round(hit.x)},${Math.round(hit.y)}`,
   );
-  await page.mouse.click(hit.x, hit.y);
+  await mousePress(page, hit.x, hit.y);
   return hit;
 }
 
@@ -218,15 +164,19 @@ async function ensureConnectedThenHold(page) {
       await tapButton(page, (l) => /^connect$/i.test(l), 'Connect');
       await waitUntil(
         page,
-        (bs) => bs.some((b) => /^disconnect$/i.test(b.label)),
+        (bs) =>
+          isOnHome(bs) || bs.some((b) => /^disconnect$/i.test(b.label)),
         30000,
-        'Connected',
+        'Connected or Home',
       );
     } else {
       console.log('[chrome_e2e] Connect page already shows Disconnect');
     }
 
-    await tapButton(page, isBackButton, 'Back');
+    buttons = await listButtons(page);
+    if (buttons.some((b) => isBackButton(b.label, b))) {
+      await tapButton(page, isBackButton, 'Back');
+    }
     await waitUntil(page, isOnHome, 20000, 'Home after Connect');
 
     const after = await pageText(page);
@@ -389,19 +339,7 @@ async function main() {
   console.log(`[chrome_e2e] chrome=${chromePath}`);
   console.log(`[chrome_e2e] app=${APP_URL}, ITERS=${ITERS}`);
 
-  const browser = await puppeteer.launch({
-    executablePath: chromePath,
-    headless: false,
-    ignoreDefaultArgs: ['--enable-automation'],
-    defaultViewport: { width: 1280, height: 900 },
-    args: [
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-infobars',
-      '--disable-blink-features=AutomationControlled',
-      `--window-size=1280,900`,
-    ],
-  });
+  const browser = await puppeteer.launch(phoneShellLaunchOptions(chromePath));
 
   try {
     const page = await browser.newPage();
@@ -414,6 +352,10 @@ async function main() {
     await waitForFlutterUi(page, UI_TIMEOUT_MS);
     await sleep(800);
     await enableSemantics(page);
+    const vp = await pageViewportSize(page);
+    console.log(
+      `[chrome_e2e] window=${SHELL_WINDOW_W}x${SHELL_WINDOW_H} content=${vp.width}x${vp.height}`,
+    );
 
     const buttons = await listButtons(page);
     console.log(

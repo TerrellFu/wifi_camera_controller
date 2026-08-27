@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/app_dependencies.dart';
@@ -54,7 +55,7 @@ class _LiveViewPageState extends State<LiveViewPage> {
   Future<void> _stop() async {
     await _record.stopRecord();
     _record.reset();
-    await _live.stopPreview();
+    await _live.stopPreview(releaseRemote: !kIsWeb);
   }
 
   Future<void> _toggleRec() async {

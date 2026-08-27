@@ -9,4 +9,7 @@ abstract class CameraEventService {
 
   /// Optional stop of a remote listener.
   Future<void> stop() async {}
+
+  /// Release controllers / subscriptions. Default no-op.
+  void dispose() {}
 }

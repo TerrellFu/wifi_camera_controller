@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
-
-import 'package:http/http.dart' as http;
+import 'dart:math' as math;
 
 import '../events/camera_event.dart';
 import '../events/camera_event_parser.dart';
 import 'camera_event_service.dart';
+import 'sse_event_stream.dart';
 
 /// Listens to Camera Bridge `GET /events` (Server-Sent Events).
+///
+/// On Chrome / Flutter web, uses browser EventSource.
+/// Bridge SSE must use socket hijack (see camera_bridge_server) so body
+/// chunks actually reach clients.
 class BridgeCameraEventService implements CameraEventService {
   BridgeCameraEventService({
     this.baseUrl = 'http://127.0.0.1:8080',
@@ -18,10 +22,9 @@ class BridgeCameraEventService implements CameraEventService {
   final StreamController<CameraEvent> _controller =
       StreamController<CameraEvent>.broadcast();
 
-  StreamSubscription<String>? _lineSub;
-  http.Client? _streamClient;
+  StreamSubscription<String>? _sub;
   bool _running = false;
-  String _sseBuffer = '';
+  int _failStreak = 0;
 
   @override
   Stream<CameraEvent> get events => _controller.stream;
@@ -36,90 +39,77 @@ class BridgeCameraEventService implements CameraEventService {
   @override
   Future<void> stop() async {
     _running = false;
-    await _lineSub?.cancel();
-    _lineSub = null;
-    _streamClient?.close();
-    _streamClient = null;
-    _sseBuffer = '';
+    await _sub?.cancel();
+    _sub = null;
   }
 
   Future<void> _listenLoop() async {
     while (_running) {
       try {
         await _openSse();
-      } catch (_) {
-        // Bridge may be down — retry.
+        _failStreak = 0;
+      } catch (error) {
+        _failStreak += 1;
+        if (_failStreak <= 3 || _failStreak % 10 == 0) {
+          // ignore: avoid_print
+          print('Bridge SSE reconnect (#$_failStreak): $error');
+        }
       }
       if (!_running) break;
-      await Future<void>.delayed(const Duration(seconds: 2));
+      final delaySec = math.min(30, 2 * (1 << math.min(_failStreak, 4)));
+      await Future<void>.delayed(Duration(seconds: delaySec));
     }
   }
 
   Future<void> _openSse() async {
-    final client = http.Client();
-    _streamClient = client;
-    final request = http.Request('GET', Uri.parse('$baseUrl/events'));
-    request.headers['Accept'] = 'text/event-stream';
-
-    final response = await client.send(request).timeout(
-      const Duration(seconds: 10),
-    );
-    if (response.statusCode != 200) {
-      client.close();
-      throw StateError('SSE /events HTTP ${response.statusCode}');
-    }
-
     final done = Completer<void>();
-    _lineSub = response.stream
-        .transform(utf8.decoder)
-        .listen(
-      _onChunk,
-      onError: (_) {
-        if (!done.isCompleted) done.complete();
+    if (_failStreak == 0) {
+      // ignore: avoid_print
+      print('Bridge SSE connecting $baseUrl/events');
+    }
+    _sub = openSseDataStream('$baseUrl/events').listen(
+      (payload) {
+        _failStreak = 0;
+        _onPayload(payload);
+      },
+      onError: (Object error) {
+        if (_failStreak < 3) {
+          // ignore: avoid_print
+          print('Bridge SSE error: $error');
+        }
+        if (!done.isCompleted) done.completeError(error);
       },
       onDone: () {
         if (!done.isCompleted) done.complete();
       },
       cancelOnError: true,
     );
-    await done.future;
-    await _lineSub?.cancel();
-    _lineSub = null;
-    client.close();
-    if (identical(_streamClient, client)) {
-      _streamClient = null;
+    try {
+      await done.future;
+    } finally {
+      await _sub?.cancel();
+      _sub = null;
     }
   }
 
-  void _onChunk(String chunk) {
-    _sseBuffer += chunk;
-    while (true) {
-      final sep = _sseBuffer.indexOf('\n\n');
-      if (sep < 0) break;
-      final frame = _sseBuffer.substring(0, sep);
-      _sseBuffer = _sseBuffer.substring(sep + 2);
-      _handleFrame(frame);
-    }
+  void _onPayload(String payload) {
+    try {
+      final decoded = jsonDecode(payload);
+      if (decoded is! Map) return;
+      // Ignore SSE ready handshake.
+      if (decoded['listening'] == true) return;
+      final event = CameraEventParser.tryParse(decoded);
+      if (event == null || _controller.isClosed) return;
+      // ignore: avoid_print
+      print(
+        'Bridge SSE event: ${event.type.name}/${event.rawType}'
+        '${event.param != null ? ' param=${event.param}' : ''}',
+      );
+      _controller.add(event);
+    } catch (_) {}
   }
 
-  void _handleFrame(String frame) {
-    for (final line in frame.split('\n')) {
-      final trimmed = line.trimRight();
-      if (!trimmed.startsWith('data:')) continue;
-      final payload = trimmed.substring(5).trimLeft();
-      if (payload.isEmpty || payload.startsWith(':')) continue;
-      try {
-        final decoded = jsonDecode(payload);
-        if (decoded is Map) {
-          final event = CameraEventParser.tryParse(decoded);
-          if (event != null && !_controller.isClosed) {
-            _controller.add(event);
-          }
-        }
-      } catch (_) {}
-    }
-  }
-
+  @override
   void dispose() {
     unawaited(stop());
     _controller.close();

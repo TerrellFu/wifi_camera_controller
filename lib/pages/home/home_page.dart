@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/app_dependencies.dart';
@@ -7,9 +9,11 @@ import '../../app/app_keys.dart';
 import '../../app/layout_orientation.dart';
 import '../../app/routes.dart';
 import '../../app/theme.dart';
+import '../../bootstrap/android_session_connect.dart';
 import '../../models/camera_model.dart';
 import '../../models/camera_status.dart';
 import '../../state/camera_connection_state.dart';
+import '../../state/camera_operating_mode.dart';
 import '../../state/camera_status_manager.dart';
 import '../../widgets/camera_image_card.dart';
 import '../../widgets/camera_status_card.dart';
@@ -25,6 +29,9 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   CameraModel? _camera;
   bool _loading = true;
+  bool _connectBusy = false;
+
+  bool get _androidHomeConnect => !kIsWeb && Platform.isAndroid;
 
   CameraStatusManager get _statusManager => AppDependencies.statusManager;
 
@@ -32,6 +39,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppDependencies.statusManager.addListener(_onHomeWarmTriggers);
+    AppDependencies.cameraModeManager.addListener(_onHomeWarmTriggers);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) LayoutOrientation.ensurePortrait(context);
     });
@@ -41,15 +50,115 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    AppDependencies.statusManager.removeListener(_onHomeWarmTriggers);
+    AppDependencies.cameraModeManager.removeListener(_onHomeWarmTriggers);
     super.dispose();
+  }
+
+  /// Home RTSP warm-up only when connected **and** camera is prerecording.
+  /// After Adjust:Exit the camera spends ~500ms switching mode, then App gets
+  /// `state_change → prerecording` — wait for that; do not open :554 mid-switch.
+  void _onHomeWarmTriggers() {
+    if (!mounted) return;
+    _tryWarmPreview();
+  }
+
+  void _tryWarmPreview() {
+    if (!mounted) return;
+    final onHome = ModalRoute.of(context)?.isCurrent ?? false;
+    if (!onHome) return;
+    if (!_statusManager.isConnected) return;
+    if (!AppDependencies.cameraModeManager.isPrerecording) {
+      // ignore: avoid_print
+      print(
+        'Home: skip warmPreview '
+        '(mode=${AppDependencies.cameraModeManager.mode.wireName})',
+      );
+      return;
+    }
+    unawaited(AppDependencies.cameraLiveManager.warmPreview());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Session probe only — never poll camera status (msg_id 11) on resume.
+      if (_androidHomeConnect &&
+          AndroidSessionConnect.pendingWifiSettingsReturn) {
+        unawaited(_completeConnectAfterWifiSettings());
+        return;
+      }
       unawaited(_syncSessionOnly());
     }
+  }
+
+  Future<void> _completeConnectAfterWifiSettings() async {
+    if (_connectBusy) return;
+    setState(() => _connectBusy = true);
+    try {
+      await AndroidSessionConnect.completeAfterWifiSettings();
+      await _load(silent: true, queryDeviceStatus: true);
+    } catch (error) {
+      if (!mounted) return;
+      final message = error.toString()
+          .replaceFirst('Bad state: ', '')
+          .replaceFirst('Exception: ', '');
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+    } finally {
+      if (mounted) setState(() => _connectBusy = false);
+    }
+  }
+
+  Future<void> _onConnectOrDisconnect() async {
+    if (_connectBusy || AndroidSessionConnect.sessionInFlight) return;
+
+    if (_statusManager.isConnected) {
+      setState(() => _connectBusy = true);
+      try {
+        await AndroidSessionConnect.disconnectFromHome();
+        await _load(silent: true, queryDeviceStatus: false);
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$error'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } finally {
+        if (mounted) setState(() => _connectBusy = false);
+      }
+      return;
+    }
+
+    if (_androidHomeConnect) {
+      setState(() => _connectBusy = true);
+      try {
+        await AndroidSessionConnect.startFromHome();
+        if (!AndroidSessionConnect.pendingWifiSettingsReturn) {
+          await _load(silent: true, queryDeviceStatus: true);
+        }
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('$error'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      } finally {
+        if (mounted) setState(() => _connectBusy = false);
+      }
+      return;
+    }
+
+    await _openRoute(AppRoutes.connect, requiresCamera: false);
   }
 
   Future<void> _syncSessionOnly() async {
@@ -66,7 +175,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     final camera = await AppDependencies.camera.getStatus();
     if (queryDeviceStatus) {
       // One device-status query when entering Home while connected.
+      // Camera is settled here (exits from Playback/Adjust/Settings finished).
       await _statusManager.refreshOnHomeEnter();
+      final wire = _statusManager.status?.cameraState;
+      if (wire != null && wire.isNotEmpty) {
+        AppDependencies.cameraModeManager.applyWireState(wire);
+      }
     } else {
       await _statusManager.syncWithSession();
     }
@@ -75,9 +189,36 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _camera = camera;
       _loading = false;
     });
+    _tryWarmPreview();
   }
 
-  Future<void> _openRoute(String route) async {
+  Future<void> _openRoute(String route, {bool requiresCamera = true}) async {
+    if (requiresCamera && !_statusManager.isConnected) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Connect the camera first'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    // Record / Window Adjust require camera in prerecording — not Playback idle.
+    if (route == AppRoutes.record || route == AppRoutes.window) {
+      try {
+        await AppDependencies.cameraModeManager.ensurePrerecording();
+      } catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Camera not ready for this feature: $error'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+        return;
+      }
+    }
+    if (!mounted) return;
     await Navigator.pushNamed(context, route);
     if (!mounted) return;
     // Home / Settings stay portrait — restore after landscape features (Record…).
@@ -109,6 +250,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               listenable: _statusManager,
               builder: (context, _) {
                 final deviceStatus = _statusManager.status;
+                final connected = _statusManager.isConnected;
+                final connectBusy = _connectBusy || AndroidSessionConnect.sessionInFlight;
+                // Do NOT mount Video here. buildView() uses a GlobalKey; Home
+                // stays under Record/Window, so a Home Offstage Video + page
+                // Video = duplicate key / broken Android texture (black screen).
+                // warmPreview() still opens RTSP without a surface; Live pages
+                // attach the single Video when they become visible.
                 return NonScrollablePageBody(
                   child: SafeArea(
                     child: Padding(
@@ -122,30 +270,37 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                             connectionState: _statusManager.connectionState,
                           ),
                           const SizedBox(height: 12),
-                          GestureDetector(
-                            key: AppKeys.homeCameraImage,
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => _openRoute(AppRoutes.live),
-                            child: const CameraImageCard(),
+                          Opacity(
+                            opacity: connected ? 1 : 0.45,
+                            child: GestureDetector(
+                              key: AppKeys.homeCameraImage,
+                              behavior: HitTestBehavior.opaque,
+                              onTap: connected
+                                  ? () => _openRoute(AppRoutes.live)
+                                  : null,
+                              child: const CameraImageCard(),
+                            ),
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 14),
                           CameraStatusCard(
+                            key: ValueKey<Object?>(
+                              deviceStatus?.batteryLevel ?? 'offline',
+                            ),
                             status: deviceStatus,
-                            wifiSignal: camera.wifiSignal,
-                            temperatureLabel: '${camera.temperature}C',
                           ),
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 16),
                           Expanded(
                             child: _FeatureGrid(
-                              onPlayback: () => _openRoute(AppRoutes.playback),
-                              onSettings: () => _openRoute(AppRoutes.settings),
+                              cameraFeaturesEnabled: connected,
+                              connected: connected,
+                              connectBusy: connectBusy,
+                              onPlayback: () =>
+                                  _openRoute(AppRoutes.playback),
+                              onSettings: () =>
+                                  _openRoute(AppRoutes.settings),
                               onRecord: () => _openRoute(AppRoutes.record),
                               onWindow: () => _openRoute(AppRoutes.window),
-                              onConnect: () => _openRoute(AppRoutes.connect),
-                              onFeatureMock: () =>
-                                  _openRoute(AppRoutes.featureMock),
-                              onEventMock: () =>
-                                  _openRoute(AppRoutes.eventMock),
+                              onConnect: _onConnectOrDisconnect,
                             ),
                           ),
                         ],
@@ -224,22 +379,24 @@ class _HomeHeader extends StatelessWidget {
 
 class _FeatureGrid extends StatelessWidget {
   const _FeatureGrid({
+    required this.cameraFeaturesEnabled,
+    required this.connected,
+    required this.connectBusy,
     required this.onPlayback,
     required this.onSettings,
     required this.onRecord,
     required this.onWindow,
     required this.onConnect,
-    required this.onFeatureMock,
-    required this.onEventMock,
   });
 
+  final bool cameraFeaturesEnabled;
+  final bool connected;
+  final bool connectBusy;
   final VoidCallback onPlayback;
   final VoidCallback onSettings;
   final VoidCallback onRecord;
   final VoidCallback onWindow;
   final VoidCallback onConnect;
-  final VoidCallback onFeatureMock;
-  final VoidCallback onEventMock;
 
   @override
   Widget build(BuildContext context) {
@@ -253,14 +410,17 @@ class _FeatureGrid extends StatelessWidget {
                   key: AppKeys.homePlaybackFeature,
                   label: 'Video Playback',
                   icon: Icons.video_library_outlined,
+                  enabled: cameraFeaturesEnabled,
                   onTap: onPlayback,
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: _FeatureCard(
+                  key: AppKeys.homeSettingsFeature,
                   label: 'Settings',
                   icon: Icons.settings_outlined,
+                  enabled: cameraFeaturesEnabled,
                   onTap: onSettings,
                 ),
               ),
@@ -277,6 +437,7 @@ class _FeatureGrid extends StatelessWidget {
                   label: 'Record Feature',
                   icon: Icons.fiber_manual_record,
                   accent: AppColors.record,
+                  enabled: cameraFeaturesEnabled,
                   onTap: onRecord,
                 ),
               ),
@@ -285,6 +446,7 @@ class _FeatureGrid extends StatelessWidget {
                 child: _FeatureCard(
                   label: 'Window Adjust',
                   icon: Icons.crop_free,
+                  enabled: cameraFeaturesEnabled,
                   onTap: onWindow,
                 ),
               ),
@@ -293,33 +455,13 @@ class _FeatureGrid extends StatelessWidget {
         ),
         const SizedBox(height: 12),
         Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                child: _FeatureCard(
-                  key: AppKeys.homeConnect,
-                  label: 'Connect',
-                  icon: Icons.wifi_tethering,
-                  onTap: onConnect,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _FeatureCard(
-                  label: 'Feature FW',
-                  icon: Icons.account_tree_outlined,
-                  onTap: onFeatureMock,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _FeatureCard(
-                  label: 'Events',
-                  icon: Icons.notifications_active_outlined,
-                  onTap: onEventMock,
-                ),
-              ),
-            ],
+          child: _FeatureCard(
+            key: AppKeys.homeConnect,
+            label: connected ? 'Disconnect' : 'Connect',
+            icon: connected ? Icons.link_off : Icons.wifi_tethering,
+            accent: connected ? AppColors.disconnected : null,
+            enabled: !connectBusy,
+            onTap: connectBusy ? () {} : onConnect,
           ),
         ),
       ],
@@ -334,50 +476,65 @@ class _FeatureCard extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.accent,
+    this.enabled = true,
   });
 
   final String label;
   final IconData icon;
   final VoidCallback onTap;
   final Color? accent;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
-    final color = accent ?? AppColors.accent;
+    final color = enabled
+        ? (accent ?? AppColors.accent)
+        : AppColors.textSecondary.withValues(alpha: 0.55);
+    final textColor = enabled
+        ? AppColors.textPrimary
+        : AppColors.textSecondary.withValues(alpha: 0.7);
+    final surface = enabled
+        ? AppColors.surface
+        : AppColors.surface.withValues(alpha: 0.55);
+    final border = enabled
+        ? AppColors.border
+        : AppColors.border.withValues(alpha: 0.5);
 
     return Material(
-      color: AppColors.surface,
+      color: surface,
       borderRadius: BorderRadius.circular(14),
       child: Semantics(
         button: true,
+        enabled: enabled,
         label: label,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(14),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppColors.border),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, color: color, size: 26),
-                const SizedBox(height: 10),
-                ExcludeSemantics(
-                  child: Text(
+        onTap: enabled ? onTap : null,
+        child: ExcludeSemantics(
+          child: InkWell(
+            onTap: enabled ? onTap : null,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: border),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, color: color, size: 30),
+                  const SizedBox(height: 10),
+                  Text(
                     label,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: AppColors.textPrimary,
+                    style: TextStyle(
+                      color: textColor,
                       fontWeight: FontWeight.w600,
-                      fontSize: 13,
+                      fontSize: 15,
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

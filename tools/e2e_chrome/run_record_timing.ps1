@@ -133,7 +133,9 @@ else {
     if (-not (Test-HttpOk $appUrl)) {
         throw "App did not serve on :$WebPort. Check the Flutter console window."
     }
-    Start-Sleep -Seconds 2
+    # HTTP 200 arrives before DDC/DWDS finishes linking - give compile a head start.
+    Write-Host 'Waiting 20s for first DDC compile before Chrome...' -ForegroundColor Yellow
+    Start-Sleep -Seconds 20
 }
 
 Write-Host "Launching visible Chrome and running Record timing x$Iters..." -ForegroundColor Yellow

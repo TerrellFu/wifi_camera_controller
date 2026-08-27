@@ -42,43 +42,10 @@ $mtxVersion = Get-YamlValue $yaml 'version' '1.12.2'
 $apiPort = [int](Get-YamlValue $yaml 'api_port' '9997')
 
 Write-Host '=== Web Media Bridge ===' -ForegroundColor Cyan
-Write-Host "RTSP input : $rtspUrl ($rtspTransport)"
+Write-Host "Camera RTSP: $rtspUrl ($rtspTransport)"
 Write-Host "WebRTC     : http://127.0.0.1`:$webrtcPort/$pathName"
 Write-Host "Player     : http://localhost`:$statusPort/live"
 Write-Host "Status     : http://localhost`:$statusPort/status"
-
-# Generate mediamtx.yml from config
-$mtxYml = @"
-logLevel: info
-logDestinations: [stdout]
-
-api: yes
-apiAddress: :${apiPort}
-
-rtsp: no
-rtmp: no
-hls: no
-srt: no
-
-webrtc: yes
-webrtcAddress: :${webrtcPort}
-webrtcEncryption: no
-webrtcAllowOrigin: '*'
-# Bind ICE to loopback IPv4 only. "localhost" hostnames in candidates break Chrome ICE.
-webrtcLocalUDPAddress: 127.0.0.1:8189
-webrtcLocalTCPAddress: 127.0.0.1:8189
-webrtcIPsFromInterfaces: no
-webrtcAdditionalHosts: [127.0.0.1]
-
-paths:
-  ${pathName}:
-    source: ${rtspUrl}
-    rtspTransport: ${rtspTransport}
-    # Keep RTSP hot so Live View first frame is not waiting on on-demand pull.
-    sourceOnDemand: no
-"@
-$mtxYmlPath = Join-Path $Root 'mediamtx.yml'
-Set-Content -LiteralPath $mtxYmlPath -Value $mtxYml -Encoding UTF8
 
 $binDir = Join-Path $Root 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
@@ -116,11 +83,88 @@ function Test-PortListen([int]$Port) {
 
 # Stop previous bridge instances we own (best-effort)
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and ($_.CommandLine -like '*mediamtx.exe*' -or $_.CommandLine -like '*status_server.ps1*') } |
+    Where-Object {
+        $_.CommandLine -and (
+            $_.CommandLine -like '*mediamtx.exe*' -or
+            $_.CommandLine -like '*status_server.ps1*' -or
+            $_.CommandLine -like '*rtsp_sanitize_proxy.dart*'
+        )
+    } |
     ForEach-Object {
         try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
     }
 Start-Sleep -Seconds 1
+
+$repoRoot = (Resolve-Path (Join-Path $Root '..\..')).Path
+$dart = 'C:\dev\flutter\bin\cache\dart-sdk\bin\dart.exe'
+if (-not (Test-Path $dart)) {
+    if ($env:FLUTTER_ROOT) {
+        $dart = Join-Path $env:FLUTTER_ROOT 'bin\cache\dart-sdk\bin\dart.exe'
+    }
+}
+if (-not (Test-Path $dart)) {
+    throw "dart.exe not found. Set FLUTTER_ROOT or install Flutter."
+}
+
+$proxyUrlFile = Join-Path $binDir 'sanitize_proxy_url.txt'
+Remove-Item -LiteralPath $proxyUrlFile -Force -ErrorAction SilentlyContinue
+Write-Host 'Starting RTSP sanitize proxy (rewrite URLs, drop client RTCP)...' -ForegroundColor Yellow
+Start-Process -FilePath $dart -ArgumentList @(
+    'run',
+    '--verbosity=error',
+    'bin/rtsp_sanitize_proxy.dart',
+    '--url-file', $proxyUrlFile,
+    $rtspUrl
+) -WorkingDirectory $repoRoot -WindowStyle Minimized
+
+$proxyRtspUrl = $null
+$proxyDeadline = (Get-Date).AddSeconds(45)
+while ((Get-Date) -lt $proxyDeadline) {
+    if (Test-Path -LiteralPath $proxyUrlFile) {
+        $proxyRtspUrl = (Get-Content -LiteralPath $proxyUrlFile -Raw).Trim()
+        if ($proxyRtspUrl -match '^rtsp://127\.0\.0\.1:\d+') { break }
+    }
+    Start-Sleep -Milliseconds 300
+}
+if (-not $proxyRtspUrl) {
+    throw "RTSP sanitize proxy did not publish a loopback URL to $proxyUrlFile"
+}
+Write-Host "Proxy RTSP  : $proxyRtspUrl" -ForegroundColor Green
+
+# Generate mediamtx.yml — MediaMTX talks to the proxy, never to the camera.
+$mtxYml = @"
+logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: :${apiPort}
+
+rtsp: no
+rtmp: no
+hls: no
+srt: no
+
+webrtc: yes
+webrtcAddress: :${webrtcPort}
+webrtcEncryption: no
+webrtcAllowOrigin: '*'
+# Bind ICE to loopback IPv4 only. "localhost" hostnames in candidates break Chrome ICE.
+webrtcLocalUDPAddress: 127.0.0.1:8189
+webrtcLocalTCPAddress: 127.0.0.1:8189
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: [127.0.0.1]
+
+paths:
+  ${pathName}:
+    source: ${proxyRtspUrl}
+    rtspTransport: ${rtspTransport}
+    # Pull only while Chrome has a WebRTC viewer.
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 15s
+    sourceOnDemandCloseAfter: 60s
+"@
+$mtxYmlPath = Join-Path $Root 'mediamtx.yml'
+Set-Content -LiteralPath $mtxYmlPath -Value $mtxYml -Encoding UTF8
 
 # Start MediaMTX
 $mtxArgs = @($mtxYmlPath)
@@ -149,7 +193,7 @@ Start-Process -FilePath 'powershell.exe' -ArgumentList @(
     '-WebRtcPort', "$webrtcPort",
     '-ApiPort', "$apiPort",
     '-PathName', $pathName,
-    '-RtspUrl', $rtspUrl,
+    '-RtspUrl', $proxyRtspUrl,
     '-RtspTransport', $rtspTransport
 ) -WindowStyle Minimized
 
@@ -162,22 +206,7 @@ catch {
     Write-Host "Status server not reachable yet: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
-# Warm RTSP pull so the first Live View is not cold-start.
-Write-Host 'Warming RTSP path...' -ForegroundColor Yellow
-$warmDeadline = (Get-Date).AddSeconds(12)
-while ((Get-Date) -lt $warmDeadline) {
-    try {
-        $pathInfo = Invoke-RestMethod -Uri "http://$hostAddr`:$apiPort/v3/paths/get/$pathName" -TimeoutSec 1
-        if ($pathInfo.ready -eq $true) {
-            Write-Host 'RTSP path ready.' -ForegroundColor Green
-            break
-        }
-    }
-    catch {
-        # path may not exist yet
-    }
-    Start-Sleep -Milliseconds 400
-}
+Write-Host 'MediaMTX pulls via loopback proxy; camera :554 only while Live View is open.' -ForegroundColor DarkGray
 
 Write-Host ''
 Write-Host 'Media Bridge started.' -ForegroundColor Green

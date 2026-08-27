@@ -62,6 +62,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
   int _firstScreenLimit = _defaultFirstScreenLimit;
   double _viewportWidth = 390;
   double _viewportHeight = 724;
+  /// True when the last viewport index response was a complete camera listing
+  /// (no need for a follow-up full LS).
+  bool _indexListingComplete = false;
+
+  /// Probe cap used by Bridge viewport index — if we got fewer, listing is done.
+  static const _indexProbeCap = 36;
   var _loadScheduled = false;
   var _firstScreenDone = false;
   var _afterFirstScreenStarted = false;
@@ -77,6 +83,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   /// Multi-select mode for bulk download / delete.
   var _selectMode = false;
   final Set<String> _selectedPaths = {};
+  var _openingVideo = false;
 
   int get _videoCount => _catalogFlat.length;
   int get _revealedCount => _revealed.length;
@@ -116,7 +123,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
     if (!_exited) {
       _exited = true;
       if (_playbackEntered) {
-        AppDependencies.camera.exitPlayback();
+        unawaited(() async {
+          try {
+            final state = await AppDependencies.camera.exitPlayback();
+            AppDependencies.cameraModeManager.applyWireState(
+              state ?? 'prerecording',
+            );
+          } catch (_) {}
+        }());
       }
     }
     super.dispose();
@@ -213,13 +227,17 @@ class _PlaybackPageState extends State<PlaybackPage> {
       if (!mounted || _exited) return;
       final firstCount =
           first.fold<int>(0, (sum, f) => sum + f.videos.length);
+      _indexListingComplete =
+          AppDependencies.cameraService.playbackIndexListingComplete ??
+              (firstCount < _indexProbeCap);
       // Keep viewport-based first-screen budget — do NOT inflate to the whole
       // index batch (batch includes slack rows). Inflating + skips prevented
       // firstScreenDone and spun an empty reveal loop.
       // ignore: avoid_print
       print(
         'Playback first index videos=$firstCount '
-        'firstScreenBudget=$_firstScreenLimit',
+        'firstScreenBudget=$_firstScreenLimit '
+        'listingComplete=$_indexListingComplete',
       );
 
       _catalog = _sortCatalogFolders(first);
@@ -278,7 +296,15 @@ class _PlaybackPageState extends State<PlaybackPage> {
     }
     // Keep revealing the rest of the current index while full LS runs later.
     _scheduleWindowFromScroll(immediate: true);
-    await _loadFullIndex();
+    if (_indexListingComplete) {
+      // ignore: avoid_print
+      print('Playback: skip full index (listing already complete)');
+      if (mounted) {
+        setState(() => _loadingMore = _revealedCount < _videoCount);
+      }
+    } else {
+      await _loadFullIndex();
+    }
     if (!mounted || _exited) return;
     unawaited(_backgroundEnter());
     _scheduleWindowFromScroll(immediate: true);
@@ -287,16 +313,20 @@ class _PlaybackPageState extends State<PlaybackPage> {
   Future<void> _backgroundEnter() async {
     if (_playbackEntered || _exited) return;
     try {
-      await AppDependencies.camera.enterPlayback();
+      final enterState = await AppDependencies.camera.enterPlayback();
       if (_exited) {
         try {
-          await AppDependencies.camera.exitPlayback();
+          final exitState = await AppDependencies.camera.exitPlayback();
+          AppDependencies.cameraModeManager.applyWireState(
+            exitState ?? 'prerecording',
+          );
         } catch (_) {}
         return;
       }
       _playbackEntered = true;
+      AppDependencies.cameraModeManager.applyWireState(enterState ?? 'idle');
       // ignore: avoid_print
-      print('Playback: background FolderList_Enter ok');
+      print('Playback: background FolderList_Enter ok (camera idle)');
     } catch (error) {
       // ignore: avoid_print
       print('Playback: background enter failed: $error');
@@ -504,8 +534,12 @@ class _PlaybackPageState extends State<PlaybackPage> {
     // Keep pulling while first screen is short — extend past skips.
     if (!_firstScreenDone && _revealedCount < _firstScreenLimit) {
       final need = _firstScreenLimit - _revealedCount;
+      // lower must be <= upper; short catalogs cannot use firstScreenLimit as floor.
+      final floor = _firstScreenLimit > _catalogFlat.length
+          ? _catalogFlat.length
+          : _firstScreenLimit;
       targetHi = (_windowHi + need + _skipped.length)
-          .clamp(_firstScreenLimit, _catalogFlat.length);
+          .clamp(floor, _catalogFlat.length);
     }
 
     final lo = 0;
@@ -787,9 +821,18 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _thumbGen++;
     try {
       if (_playbackEntered) {
-        await AppDependencies.camera.exitPlayback();
+        final state = await AppDependencies.camera.exitPlayback();
+        AppDependencies.cameraModeManager.applyWireState(
+          state ?? 'prerecording',
+        );
+      } else {
+        // Enter may still be in flight — force prerecording before Home.
+        await AppDependencies.cameraModeManager.ensurePrerecording();
       }
-    } catch (_) {}
+    } catch (error) {
+      // ignore: avoid_print
+      print('Playback exit / ensurePrerecording: $error');
+    }
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -891,7 +934,22 @@ class _PlaybackPageState extends State<PlaybackPage> {
 
     String? error;
     try {
-      for (final path in paths) {
+      // Whole date folders → msg_id 2056; remaining files → msg_id 1281.
+      final filesLeft = paths.toSet();
+      for (final folder in _catalog) {
+        final folderPaths = _pathsInFolder(folder);
+        if (folderPaths.isEmpty) continue;
+        if (!folderPaths.every(filesLeft.contains)) continue;
+        final folderPath = _folderPathFromFile(folderPaths.first);
+        if (folderPath == null) continue;
+        await AppDependencies.camera.deleteFolder(folderPath);
+        for (final path in folderPaths) {
+          PlaybackMemoryCache.removeVideo(path);
+          _selectedPaths.remove(path);
+          filesLeft.remove(path);
+        }
+      }
+      for (final path in filesLeft) {
         await AppDependencies.camera.deleteVideo(path);
         PlaybackMemoryCache.removeVideo(path);
         _selectedPaths.remove(path);
@@ -925,35 +983,34 @@ class _PlaybackPageState extends State<PlaybackPage> {
       return;
     }
 
-    // Already downloaded this session — play immediately.
-    final cachedUrl = PlaybackMemoryCache.playUrlFor(video.remotePath);
-    Object? playerResult;
-    if (cachedUrl != null && cachedUrl.isNotEmpty) {
-      playerResult = await Navigator.pushNamed(
-        context,
-        AppRoutes.player,
-        arguments: PlaybackPlayArgs(video: video, playUrl: cachedUrl),
-      );
-    } else {
-      final playUrl = await Navigator.pushNamed(
-        context,
-        AppRoutes.download,
-        arguments: video,
-      );
+    // Guard against double Semantics/pointer activations stacking Download routes.
+    if (_openingVideo) return;
+    _openingVideo = true;
+    try {
+      Object? playerResult;
+      final cachedUrl = PlaybackMemoryCache.playUrlFor(video.remotePath);
+      if (cachedUrl != null && cachedUrl.isNotEmpty) {
+        playerResult = await Navigator.pushNamed(
+          context,
+          AppRoutes.player,
+          arguments: PlaybackPlayArgs(video: video, playUrl: cachedUrl),
+        );
+      } else {
+        // Download page pushReplacement → player; Future completes when player pops.
+        playerResult = await Navigator.pushNamed(
+          context,
+          AppRoutes.download,
+          arguments: video,
+        );
+      }
       if (!mounted) return;
-      setState(() {}); // refresh downloaded badges
-      if (playUrl is! String || playUrl.isEmpty) return;
-      playerResult = await Navigator.pushNamed(
-        context,
-        AppRoutes.player,
-        arguments: PlaybackPlayArgs(video: video, playUrl: playUrl),
-      );
-    }
-    if (!mounted) return;
-    if (playerResult == true) {
-      await _afterVideoDeleted();
-    } else {
-      setState(() {});
+      if (playerResult == true) {
+        await _afterVideoDeleted();
+      } else {
+        setState(() {}); // refresh downloaded badges after return
+      }
+    } finally {
+      _openingVideo = false;
     }
   }
 
@@ -1025,7 +1082,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
           backgroundColor: AppColors.surface,
           foregroundColor: AppColors.textPrimary,
           title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               const Text('Video Playback'),
               if (!_loading && _error == null && _videoCount > 0)
@@ -1043,6 +1100,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                 ),
             ],
           ),
+          centerTitle: true,
           leading: IconButton(
             key: AppKeys.playbackBack,
             tooltip: 'Back',
@@ -1137,7 +1195,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
                               children: [
                                 Expanded(
                                   child: Text(
-                                    '${_folders[fi].date} (${_folderTotalCount(_folders[fi].date)} videos)',
+                                    _folders[fi].date,
                                     style: const TextStyle(
                                       color: AppColors.textPrimary,
                                       fontSize: _folderTitleHeight,
@@ -1146,26 +1204,46 @@ class _PlaybackPageState extends State<PlaybackPage> {
                                     ),
                                   ),
                                 ),
+                                Text(
+                                  '${_folderTotalCount(_folders[fi].date)} videos',
+                                  style: const TextStyle(
+                                    color: AppColors.textSecondary,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    height: 1,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
                                 // Always reserve slot so toggle does not shift titles.
                                 SizedBox(
                                   width: 28,
                                   height: 28,
                                   child: _selectMode
                                       ? Semantics(
+                                          button: true,
                                           label:
                                               'select folder ${_folders[fi].date}',
-                                          child: Checkbox(
-                                            tristate: true,
-                                            value: _folderSelectValue(
-                                              _folders[fi],
-                                            ),
-                                            onChanged: (_) =>
-                                                _toggleFolderSelection(
-                                              _folders[fi],
-                                            ),
-                                            activeColor: AppColors.accent,
-                                            side: const BorderSide(
-                                              color: AppColors.textSecondary,
+                                          checked: _folderSelectValue(
+                                                _folders[fi],
+                                              ) ==
+                                              true,
+                                          onTap: () => _toggleFolderSelection(
+                                            _folders[fi],
+                                          ),
+                                          child: ExcludeSemantics(
+                                            child: Checkbox(
+                                              tristate: true,
+                                              value: _folderSelectValue(
+                                                _folders[fi],
+                                              ),
+                                              onChanged: (_) =>
+                                                  _toggleFolderSelection(
+                                                _folders[fi],
+                                              ),
+                                              activeColor: AppColors.accent,
+                                              side: const BorderSide(
+                                                color: AppColors.textSecondary,
+                                              ),
                                             ),
                                           ),
                                         )
@@ -1242,6 +1320,17 @@ class _PlaybackPageState extends State<PlaybackPage> {
         ),
       ),
     );
+  }
+
+  /// Parent date folder for a video path (no trailing `/` — msg_id 2056).
+  /// e.g. `/tmp/SD0/VIDEOS/01-01-2026/SHOT0001.MP4` → `/tmp/SD0/VIDEOS/01-01-2026`
+  static String? _folderPathFromFile(String filePath) {
+    final path = filePath.trim();
+    final i = path.lastIndexOf('/');
+    if (i <= 0) return null;
+    final dir = path.substring(0, i);
+    if (dir.isEmpty) return null;
+    return dir.endsWith('/') ? dir.substring(0, dir.length - 1) : dir;
   }
 
   Widget _buildSelectBottomBar() {

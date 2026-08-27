@@ -19,15 +19,56 @@ class MockVideoPlayerAdapter implements VideoPlayerAdapter {
   String? _error;
 
   @override
+  VoidCallback? onVideoState;
+
+  @override
+  VoidCallback? onNeedsSessionRecover;
+
+  @override
+  bool get hasRenderedFrame => _ui == _MockPlayerUi.playing;
+
+  @override
+  bool get isDisplayHealthy => _ui == _MockPlayerUi.playing;
+
+  @override
+  void beginAwaitingFreshFrame() {
+    if (_ui == _MockPlayerUi.playing) {
+      // Brief clear so live pages show spinner then mock frame again.
+      onVideoState?.call();
+    }
+  }
+
+  @override
+  Future<void> pauseForCameraModeSwitch() async {
+    if (_ui == _MockPlayerUi.playing) {
+      _ui = _MockPlayerUi.paused;
+      onVideoState?.call();
+    }
+  }
+
+  @override
+  Future<void> resumeAfterCameraModeSwitch() async {
+    if (_ui == _MockPlayerUi.paused) {
+      _ui = _MockPlayerUi.playing;
+      onVideoState?.call();
+    }
+  }
+
+  @override
+  bool get isPausedForModeSwitch => _ui == _MockPlayerUi.paused;
+
+  @override
   Future<void> initialize() async {
     _ui = _MockPlayerUi.idle;
     _error = null;
+    onVideoState?.call();
   }
 
   @override
   Future<void> play() async {
     _ui = _MockPlayerUi.playing;
     _error = null;
+    onVideoState?.call();
   }
 
   @override
@@ -39,6 +80,7 @@ class MockVideoPlayerAdapter implements VideoPlayerAdapter {
   Future<void> dispose() async {
     _ui = _MockPlayerUi.idle;
     _error = null;
+    onVideoState?.call();
   }
 
   @override

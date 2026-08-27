@@ -9,6 +9,7 @@ class CameraStatus {
     required this.freeStorage,
     required this.usbConnected,
     required this.chargingStatus,
+    this.cameraState,
   });
 
   final String brand;
@@ -23,6 +24,12 @@ class CameraStatus {
   final int freeStorage;
   final int usbConnected;
   final int chargingStatus;
+
+  /// Operating mode from msg_id 11 (`idle` / `prerecording` / `recording` / …).
+  ///
+  /// May reflect a transitional value while exiting Playback / Adjust / Settings;
+  /// only treat as settled after those exits complete (e.g. on Home enter).
+  final String? cameraState;
 
   static const int maxBatteryLevel = 5;
   static const int _kbPerGb = 1024 * 1024;
@@ -40,13 +47,43 @@ class CameraStatus {
   }
 
   String get storageLabel =>
-      '${freeGB.toStringAsFixed(1)}GB / ${totalGB.toStringAsFixed(1)}GB';
+      '${freeGB.toStringAsFixed(1)} / ${totalGB.toStringAsFixed(1)} GB';
+
+  CameraStatus copyWith({
+    String? brand,
+    String? model,
+    String? fwVersion,
+    int? batteryLevel,
+    int? totalStorage,
+    int? freeStorage,
+    int? usbConnected,
+    int? chargingStatus,
+    String? cameraState,
+  }) {
+    return CameraStatus(
+      brand: brand ?? this.brand,
+      model: model ?? this.model,
+      fwVersion: fwVersion ?? this.fwVersion,
+      batteryLevel: batteryLevel ?? this.batteryLevel,
+      totalStorage: totalStorage ?? this.totalStorage,
+      freeStorage: freeStorage ?? this.freeStorage,
+      usbConnected: usbConnected ?? this.usbConnected,
+      chargingStatus: chargingStatus ?? this.chargingStatus,
+      cameraState: cameraState ?? this.cameraState,
+    );
+  }
 
   factory CameraStatus.fromJson(Map<String, dynamic> json) {
     int asInt(dynamic value) {
       if (value is int) return value;
       if (value is num) return value.toInt();
       return int.tryParse('$value') ?? 0;
+    }
+
+    String? asState(dynamic value) {
+      if (value == null) return null;
+      final text = '$value'.trim();
+      return text.isEmpty ? null : text;
     }
 
     return CameraStatus(
@@ -58,6 +95,7 @@ class CameraStatus {
       freeStorage: asInt(json['free_storage'] ?? json['freeStorage']),
       usbConnected: asInt(json['usb_connect'] ?? json['usbConnected']),
       chargingStatus: asInt(json['charging_status'] ?? json['chargingStatus']),
+      cameraState: asState(json['camera_state'] ?? json['cameraState']),
     );
   }
 }

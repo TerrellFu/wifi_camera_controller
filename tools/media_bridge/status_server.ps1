@@ -1,8 +1,8 @@
 # Minimal HTTP status + WHEP player host for Web Media Bridge (port 8090).
 # Started by start_media_bridge.ps1 — not used by Flutter Camera Bridge.
 #
-# Also exposes RTSP pull control so Flutter can disconnect the camera stream
-# before Window Adjust Exit_Adjust (MediaMTX otherwise keeps RTSP hot).
+# Also exposes RTSP pull control. POST /rtsp/stop|start replaces the MediaMTX
+# path and RSTs Camera-X1 — Flutter must not call them during preview.
 
 param(
     [string]$HostAddress = '127.0.0.1',
@@ -67,13 +67,15 @@ function Get-BridgeStatusObject {
     }
 
     return [ordered]@{
-        status      = $(if ($running) { 'running' } else { 'stopped' })
-        available   = $available
-        detail      = $detail
+        status       = $(if ($running) { 'running' } else { 'stopped' })
+        available    = $available
+        detail       = $detail
         rtsp_pulling = $rtspPulling
-        webrtc_url  = "http://localhost`:$WebRtcPort/$PathName"
-        player_url  = "http://localhost`:$StatusPort/live"
-        rtsp_input  = $RtspUrl
+        # Capability flag — probes must use this, never POST /rtsp/stop.
+        rtsp_control = $true
+        webrtc_url   = "http://localhost`:$WebRtcPort/$PathName"
+        player_url   = "http://localhost`:$StatusPort/live"
+        rtsp_input   = $RtspUrl
     }
 }
 
@@ -102,13 +104,29 @@ function Stop-CameraRtspPull {
     }
 }
 
+function Get-ConfiguredRtspSource {
+    try {
+        $cfg = Invoke-RestMethod -Uri "http://$HostAddress`:$ApiPort/v3/config/paths/get/$PathName" -TimeoutSec 2
+        return [string]$cfg.source
+    }
+    catch {
+        return ''
+    }
+}
+
 function Start-CameraRtspPull {
+    $current = Get-ConfiguredRtspSource
+    if ($current -eq $RtspUrl) {
+        Write-Host "RTSP source already $RtspUrl — skip replace (SETUP-replay kills Camera-X1)" -ForegroundColor DarkGray
+        return
+    }
+
     $uri = "http://$HostAddress`:$ApiPort/v3/config/paths/replace/$PathName"
     $body = @{
         name            = $PathName
         source          = $RtspUrl
         rtspTransport   = $RtspTransport
-        sourceOnDemand  = $false
+        sourceOnDemand  = $true
     } | ConvertTo-Json -Compress
     try {
         Invoke-RestMethod -Method Post -Uri $uri -ContentType 'application/json' -Body $body -TimeoutSec 8
@@ -119,7 +137,7 @@ function Start-CameraRtspPull {
         Invoke-MtxPathPatch @{
             source         = $RtspUrl
             rtspTransport  = $RtspTransport
-            sourceOnDemand = $false
+            sourceOnDemand = $true
         }
     }
 }
@@ -176,6 +194,13 @@ while ($listener.IsListening) {
 
         if ($path -eq '/status' -or $path -eq '/health') {
             Write-JsonResponse $res 200 (Get-BridgeStatusObject)
+        }
+        elseif (($path -eq '/rtsp/stop' -or $path -eq '/rtsp/start') -and $req.HttpMethod -eq 'GET') {
+            Write-JsonResponse $res 200 (@{
+                    supported = $true
+                    action    = $(if ($path -eq '/rtsp/stop') { 'rtsp_stop' } else { 'rtsp_start' })
+                    probe     = $true
+                })
         }
         elseif ($path -eq '/rtsp/stop' -and $req.HttpMethod -eq 'POST') {
             Write-Host 'POST /rtsp/stop → MediaMTX source=publisher' -ForegroundColor Yellow

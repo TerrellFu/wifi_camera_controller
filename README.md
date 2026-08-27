@@ -29,13 +29,23 @@ Media bridge: [`tools/media_bridge/README.md`](tools/media_bridge/README.md)
 > **Web Phone Shell** means the Chrome phone chrome UI — not “mock camera”.  
 > Connect / Status / Live View use the real device (media via bridge).
 
-### Android — native RTSP (unchanged direction)
+### Android — on-device TCP + native RTSP
 
 | Layer | What runs |
 |-------|-----------|
 | **UI** | Flutter Android |
-| **Camera (control)** | Bridge or future on-device TCP |
+| **Camera (control)** | **On-device** `CameraTcpClient` (`ProtocolCameraService`) → `192.168.42.1:7878` |
 | **Media** | `RtspVideoPlayerAdapter` + media_kit → `rtsp://192.168.42.1/live` |
+
+No Camera Bridge on the phone. Join the camera Wi‑Fi AP in system settings, then:
+
+```bash
+flutter pub get
+flutter devices
+flutter run -d <android-device-id>
+```
+
+USB debugging must be on; phone and camera must share the camera AP (phone leaves PC Wi‑Fi).
 
 ## Architecture
 
@@ -138,7 +148,7 @@ CameraFeatureManager ──► WindowAdjustController
     └── WindowAdjustControlWidget (PTZ + zoom)
 ```
 
-Exit: `Exit_Adjust:` first, then local preview UI teardown only (`notifyAndExit`).
+Enter: `Adjust:Enter`. Exit: `Adjust:Exit` first, then local preview UI teardown only (`notifyAndExit`).
 
 Direction pad: tap → `Adjust:<Dir>`; hold → `Adjust_Continuous:<Dir>`; release → `Adjust_Continuous:Stop`.
 Bridge: `POST /adjust` with `{ "param": "…" }`.

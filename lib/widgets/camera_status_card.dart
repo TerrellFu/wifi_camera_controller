@@ -3,75 +3,51 @@ import 'package:flutter/material.dart';
 import '../app/theme.dart';
 import '../models/camera_status.dart';
 
-/// Status grid for Home. Pass [status] from repository; null → Camera Offline.
+/// Compact readout strip for Home — Battery + Storage (not a feature button).
 class CameraStatusCard extends StatelessWidget {
   const CameraStatusCard({
     super.key,
     required this.status,
-    this.wifiSignal = '--',
-    this.temperatureLabel = '--',
   });
 
   final CameraStatus? status;
-  final String wifiSignal;
-  final String temperatureLabel;
 
   @override
   Widget build(BuildContext context) {
     final offline = status == null;
-    final battery = offline ? 'Camera Offline' : status!.batteryLabel;
-    final storage = offline ? 'Camera Offline' : status!.storageLabel;
+    final battery = offline ? '—' : status!.batteryLabel;
+    final storage = offline ? '—' : status!.storageLabel;
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
       decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.border),
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.border.withValues(alpha: 0.7)),
       ),
-      child: Column(
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: _StatusCell(
-                  label: 'Battery',
-                  value: battery,
-                  icon: Icons.battery_full,
-                  emphasize: offline,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatusCell(
-                  label: 'Storage',
-                  value: storage,
-                  icon: Icons.sd_card_outlined,
-                  emphasize: offline,
-                ),
-              ),
-            ],
+          Expanded(
+            child: _Metric(
+              label: 'BATTERY',
+              value: battery,
+              icon: Icons.battery_full,
+              muted: offline,
+            ),
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _StatusCell(
-                  label: 'WiFi',
-                  value: wifiSignal,
-                  icon: Icons.wifi,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatusCell(
-                  label: 'Temperature',
-                  value: temperatureLabel,
-                  icon: Icons.thermostat_outlined,
-                ),
-              ),
-            ],
+          Container(
+            width: 1,
+            height: 36,
+            color: AppColors.border.withValues(alpha: 0.8),
+          ),
+          Expanded(
+            child: _Metric(
+              label: 'STORAGE',
+              value: storage,
+              icon: Icons.sd_card_outlined,
+              muted: offline,
+            ),
           ),
         ],
       ),
@@ -79,65 +55,62 @@ class CameraStatusCard extends StatelessWidget {
   }
 }
 
-class _StatusCell extends StatelessWidget {
-  const _StatusCell({
+class _Metric extends StatelessWidget {
+  const _Metric({
     required this.label,
     required this.value,
     required this.icon,
-    this.emphasize = false,
+    this.muted = false,
   });
 
   final String label;
   final String value;
   final IconData icon;
-  final bool emphasize;
+  final bool muted;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceElevated,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final valueColor =
+        muted ? AppColors.textSecondary : AppColors.textPrimary;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Icon(icon, size: 14, color: AppColors.textSecondary),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
+          Icon(icon, size: 18, color: AppColors.textSecondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
                   label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: AppColors.textSecondary,
-                    fontSize: 12,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.8,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            width: double.infinity,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                value,
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  color:
-                      emphasize ? AppColors.disconnected : AppColors.textPrimary,
-                  fontWeight: FontWeight.w700,
-                  fontSize: emphasize ? 13 : 16,
+                const SizedBox(height: 4),
+                SizedBox(
+                  width: double.infinity,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      value,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        color: valueColor,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ],

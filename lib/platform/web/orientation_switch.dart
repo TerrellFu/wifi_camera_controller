@@ -20,7 +20,7 @@ class OrientationSwitch extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       color: const Color(0xFF050607),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,

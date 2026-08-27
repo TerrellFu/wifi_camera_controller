@@ -37,6 +37,10 @@ dependencies:
   http: ^1.2.2
   web: ^1.1.0
 
+  # Protocol constants (no dart:io) — shared with Camera Bridge / future mobile.
+  camera_protocol:
+    path: packages/camera_protocol
+
   # Media plane — RTSP playback (Android via RtspVideoPlayerAdapter)
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1

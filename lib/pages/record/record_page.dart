@@ -122,22 +122,14 @@ class _RecordPageState extends State<RecordPage> {
   }
 
   Widget _previewSurface({required bool showBorder}) {
-    return ListenableBuilder(
-      listenable: _record,
-      builder: (context, _) {
-        final recording = _record.recordState == RecordState.recording ||
-            _record.recordState == RecordState.stopping;
-        return _RecordPreviewFrame(
-          recording: recording,
-          showBorder: showBorder,
-          elapsedLabel: recording ? _record.recordingElapsedLabel : null,
-          toastMessage: _toastMessage,
-          child: LivePreviewWidget(
-            liveManager: _live,
-            borderRadius: 0,
-          ),
-        );
-      },
+    return _RecordPreviewFrame(
+      showBorder: showBorder,
+      toastMessage: _toastMessage,
+      record: _record,
+      child: LivePreviewWidget(
+        liveManager: _live,
+        borderRadius: 0,
+      ),
     );
   }
 
@@ -272,18 +264,16 @@ class _RecordPageState extends State<RecordPage> {
 /// Hairline outline + optional REC timer at preview top-right.
 class _RecordPreviewFrame extends StatelessWidget {
   const _RecordPreviewFrame({
-    required this.recording,
     required this.child,
-    this.elapsedLabel,
+    required this.record,
     this.toastMessage,
     this.showBorder = true,
   });
 
-  final bool recording;
-  final String? elapsedLabel;
   final String? toastMessage;
   final Widget child;
   final bool showBorder;
+  final RecordController record;
 
   @override
   Widget build(BuildContext context) {
@@ -291,30 +281,37 @@ class _RecordPreviewFrame extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         child,
-        if (recording && elapsedLabel != null)
-          Positioned(
-            right: 12,
-            top: 12,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Text(
-                  elapsedLabel!,
-                  style: const TextStyle(
-                    color: AppColors.record,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13,
-                    letterSpacing: 0.4,
+        ListenableBuilder(
+          listenable: record,
+          builder: (context, _) {
+            final recording = record.recordState == RecordState.recording ||
+                record.recordState == RecordState.stopping;
+            if (!recording) return const SizedBox.shrink();
+            return Positioned(
+              right: 12,
+              top: 12,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Text(
+                    record.recordingElapsedLabel,
+                    style: const TextStyle(
+                      color: AppColors.record,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      letterSpacing: 0.4,
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
+        ),
         if (toastMessage != null)
           Center(
             child: IgnorePointer(
@@ -340,16 +337,24 @@ class _RecordPreviewFrame extends StatelessWidget {
             ),
           ),
         if (showBorder)
-          IgnorePointer(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color: recording ? AppColors.record : AppColors.border,
-                  width: 1,
+          ListenableBuilder(
+            listenable: record,
+            builder: (context, _) {
+              final recording =
+                  record.recordState == RecordState.recording ||
+                      record.recordState == RecordState.stopping;
+              return IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: recording ? AppColors.record : AppColors.border,
+                      width: 1,
+                    ),
+                  ),
+                  child: const SizedBox.expand(),
                 ),
-              ),
-              child: const SizedBox.expand(),
-            ),
+              );
+            },
           ),
       ],
     );

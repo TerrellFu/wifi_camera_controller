@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:wifi_camera_controller/events/camera_event_parser.dart';
 import 'package:wifi_camera_controller/events/camera_event_type.dart';
+import 'package:wifi_camera_controller/models/camera_status.dart';
 import 'package:wifi_camera_controller/state/camera_event_manager.dart';
 
 void main() {
@@ -31,13 +32,83 @@ void main() {
       expect(event.param, 'file.mp4');
     });
 
+    test('state_change → stateChange with idle/prerecording/recording', () {
+      final idle = CameraEventParser.tryParse({
+        'msg_id': 7,
+        'type': 'state_change',
+        'param': 'idle',
+      });
+      expect(idle, isNotNull);
+      expect(idle!.type, CameraEventType.stateChange);
+      expect(idle.param, 'idle');
+
+      final pre = CameraEventParser.tryParse({
+        'msg_id': 7,
+        'type': 'state_change',
+        'param': 'prerecording',
+      });
+      expect(pre, isNotNull);
+      expect(pre!.type, CameraEventType.stateChange);
+      expect(pre.param, 'prerecording');
+
+      final recording = CameraEventParser.tryParse({
+        'msg_id': 7,
+        'type': 'state_change',
+        'param': 'recording',
+      });
+      expect(recording, isNotNull);
+      expect(recording!.type, CameraEventType.stateChange);
+      expect(recording.param, 'recording');
+    });
+
+    test('battery_change → batteryChange with level param', () {
+      final event = CameraEventParser.tryParse({
+        'msg_id': 7,
+        'type': 'battery_change',
+        'param': '4',
+      });
+      expect(event, isNotNull);
+      expect(event!.type, CameraEventType.batteryChange);
+      expect(event.msgId, 7);
+      expect(event.param, '4');
+    });
+
+    test('battery_change with int param', () {
+      final event = CameraEventParser.tryParse({
+        'msg_id': 7,
+        'type': 'battery_change',
+        'param': 3,
+      });
+      expect(event, isNotNull);
+      expect(event!.type, CameraEventType.batteryChange);
+      expect(event.param, 3);
+    });
+
     test('command response with rval is not a notification', () {
       final event = CameraEventParser.tryParse({
         'msg_id': 11,
         'rval': 0,
         'battery_level': 3,
+        'camera_state': 'prerecording',
       });
       expect(event, isNull);
+    });
+  });
+
+  group('CameraStatus.camera_state', () {
+    test('fromJson reads camera_state', () {
+      final status = CameraStatus.fromJson({
+        'brand': 'X',
+        'model': '1',
+        'fw_ver': '1',
+        'battery_level': 4,
+        'total_storage': 1,
+        'free_storage': 1,
+        'usb_connect': 0,
+        'charging_status': 0,
+        'camera_state': 'prerecording',
+      });
+      expect(status.cameraState, 'prerecording');
     });
   });
 

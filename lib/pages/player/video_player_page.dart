@@ -131,6 +131,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
         _controller = controller;
       }
       await _player!.open(Media(url), play: true);
+      await _player!.setSubtitleTrack(SubtitleTrack.no());
       // Ensure autoplay after prev/next switch (some backends ignore play:true).
       await _player!.play();
       if (!mounted) return;
@@ -390,6 +391,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
       child = Video(
         controller: _controller!,
         controls: NoVideoControls,
+        subtitleViewConfiguration: const SubtitleViewConfiguration(
+          visible: false,
+        ),
       );
     }
 
@@ -673,19 +677,23 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
                   ),
                 ],
               ),
-        body: NonScrollablePageBody(
-          child: SafeArea(
-            left: false,
-            right: false,
-            top: !isLandscape,
-            bottom: !isLandscape,
-            child: isLandscape
-                ? _buildLandscapeBody()
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      return _buildPortraitBody(constraints);
-                    },
-                  ),
+        body: Semantics(
+          label: 'Video Player',
+          container: true,
+          child: NonScrollablePageBody(
+            child: SafeArea(
+              left: false,
+              right: false,
+              top: !isLandscape,
+              bottom: !isLandscape,
+              child: isLandscape
+                  ? _buildLandscapeBody()
+                  : LayoutBuilder(
+                      builder: (context, constraints) {
+                        return _buildPortraitBody(constraints);
+                      },
+                    ),
+            ),
           ),
         ),
       ),

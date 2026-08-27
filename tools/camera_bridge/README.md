@@ -2,6 +2,9 @@
 
 Local HTTP ↔ TCP JSON bridge so Flutter Web can talk to Camera-X1.
 
+**Protocol code** lives in [`packages/camera_protocol`](../../packages/camera_protocol) —
+this package is only the HTTP/SSE/Wi‑Fi shell.
+
 ## Quick start (recommended)
 
 From repo root:
@@ -44,17 +47,27 @@ Keep the Bridge window open. It listens on `http://localhost:8080`.
 
 | Method | Path | Action |
 |--------|------|--------|
-| POST | `/connect` | TCP connect + START_SESSION (`257`) + SET_CLIENT_INFO (`261`, App IP) |
-| POST | `/disconnect` | STOP_SESSION (`msg_id` 258) + close TCP; clear thumb + download file cache |
+| POST | `/connect` | Join remembered SSID if needed, then TCP START_SESSION; save SSID; start Heart_Beat |
+| POST | `/e2e/round` | E2E only: tag console with round — body `{ "round": 11, "total": 20 }` (or `round: null` to clear) |
+| POST | `/disconnect` | STOP_SESSION only (does not leave Wi‑Fi); stop Heart_Beat |
 | GET | `/session` | `{ connected, token }` session probe |
+| GET | `/wifi` | Current SSID + remembered camera + `on_camera_wifi` / `camera_reachable` |
+| POST | `/wifi/reconnect` | `netsh` join remembered SSID (profile must exist), then probe camera |
 | GET | `/status` | **Legacy alias of `/session`** (no camera TCP) |
-| GET | `/device-status` | Device status via TCP `msg_id` 11 → `{ success, data }` |
+| GET | `/device-status` | Device status via TCP `msg_id` 11 → `{ success, data }` incl. `camera_state` |
 | POST | `/record/start` | Start record TCP `msg_id` 513 |
 | POST | `/record/stop` | Stop record TCP `msg_id` 514 → `{ success, param? }` |
 | POST | `/camera/clock` | Set camera clock TCP `msg_id` 2 — body `{ "param": "2026-08-06 17:42:33" }` |
 | POST | `/adjust` | Window Adjust TCP `msg_id` 2053 — body `{ "param": "Adjust:Left" \| … }` |
-| POST | `/playback/enter` | `FolderList_Enter` (`msg_id` 2055) |
-| POST | `/playback/exit` | `FolderList_Exit` (`msg_id` 2055) |
+| POST | `/settings/enter` | `Menu_Enter` + wait ACK + `state_change: idle` |
+| POST | `/settings/exit` | Wait idle → `Menu_Exit` + ACK → wait `state_change: prerecording` |
+| GET | `/settings` | Current settings (`msg_id` 2049) → `{ settings: [{key,value},…] }` |
+| GET | `/settings/options?key=` | Options for one key (`msg_id` 2050); icon paths stripped |
+| POST | `/settings` | Apply setting (`msg_id` 2052) — body `{ "key", "value" }` |
+| POST | `/playback/enter` | `FolderList_Enter` + ACK + wait `state_change: idle` |
+| POST | `/playback/exit` | Wait idle → `FolderList_Exit` + wait `state_change: prerecording` |
+| POST | `/camera/ensure_prerecording` | Exit FolderList if needed; required before Record / Window Adjust |
+| GET | `/camera/state` | `{ state, playback_entered, connected }` — Bridge cache (last notify or msg_id 11 `camera_state`) |
 | GET | `/playback/index` | **Light LS-only index** (no enter/info/thumb); `?vw&vh` / `?offset&limit` |
 | GET | `/playback/videos` | LS + cached `1026`; prefer `/playback/index` for scrolling UI |
 | GET | `/playback/thumb` | Thumb (`1025`); `?meta=1` also returns duration/resolution (file info `1026`) |
@@ -62,9 +75,11 @@ Keep the Bridge window open. It listens on `http://localhost:8080`.
 | GET | `/playback/download?job_id=` | Poll download progress / completion |
 | GET | `/playback/media?job_id=` | Stream downloaded MP4 (Range supported) for playback |
 | POST | `/playback/delete` | Delete file (`1281`); camera drops empty folder itself — no `2056` follow-up; body `{ "path": "..." }` |
-| POST | `/playback/delete_folder` | Delete entire folder (`2056`); body `{ "path": "..." }` |
+| POST | `/playback/delete_folder` | Delete entire folder (`2056`); body `{ "path": "/tmp/SD0/VIDEOS/01-01-2026" }` (no trailing `/`) |
 | GET | `/playback/bench` | Timing probe: info (`1026`) + thumb + base64 for newest N videos (`?count=12`) |
-| GET | `/events` | SSE stream of Camera async notifications (`type` JSON) |
+| GET | `/events` | SSE stream of Camera async notifications (`type` JSON); includes `connection_lost` if Heart_Beat fails |
+
+While a session is active, Bridge sends TCP `Heart_Beat:6000` (msg_id 2053) every 3s. Missing ACK → Bridge clears the session and emits SSE `{type:"connection_lost"}`.
 
 ### Playback timing bench
 
@@ -98,10 +113,12 @@ Reports include avg / p50 / p95 / min / max (ms). JSON is written under `tools/c
 
 | Gesture | `param` |
 |---------|---------|
+| Enter Feature | `Adjust:Enter` |
+| Leave Feature | `Adjust:Exit` |
 | Tap Left / Right / Up / Down | `Adjust:Left` (etc.) |
 | Hold direction | `Adjust_Continuous:Left` (etc.) |
 | Release after hold | `Adjust_Continuous:Stop` |
-| Leave Feature | `Exit_Adjust:` |
+| Delete entire folder | `POST /playback/delete_folder` → msg_id `2056` |
 
 ## Expected Bridge log
 

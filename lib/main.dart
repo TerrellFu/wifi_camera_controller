@@ -5,25 +5,29 @@ import 'package:media_kit/media_kit.dart';
 
 import 'app/app.dart';
 import 'app/app_dependencies.dart';
-import 'services/bridge_camera_event_service.dart';
-import 'services/bridge_camera_service.dart';
-import 'services/mock_camera_event_service.dart';
+import 'bootstrap/android_launch_connect.dart';
+import 'bootstrap/configure_control_plane.dart';
+import 'bootstrap/rtsp_latency_lab_channel.dart';
+import 'util/release_quiet.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  installReleaseQuietLogging();
+
+  await runReleaseQuiet(_startApp);
+}
+
+Future<void> _startApp() async {
   // Required by package:media_kit (Android RTSP). Harmless on Chrome.
   MediaKit.ensureInitialized();
 
   // Force-register bundled Roboto before first frame (Camera AP has no CDN).
   await _loadBundledFonts();
 
-  // Control plane: real Camera-X1 Session via Camera Bridge.
-  // Chrome Event Mock page uses Mock events; Bridge SSE for native later.
-  AppDependencies.configure(
-    cameraService: BridgeCameraService(),
-    cameraEventService:
-        kIsWeb ? MockCameraEventService() : BridgeCameraEventService(),
-  );
+  // Control plane:
+  // - Web → Camera Bridge (HTTP/SSE)
+  // - Android / desktop → on-device CameraTcpClient (dart:io)
+  configureControlPlane();
 
   // Media plane:
   // - Chrome Web Phone Shell → WebVideoPlayerAdapter + Web Media Bridge
@@ -32,7 +36,15 @@ Future<void> main() async {
     AppDependencies.useWebPhoneShellMedia();
   } else {
     AppDependencies.configureVideo();
+    registerRtspLatencyLabChannel();
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
   }
+
+  await AppDependencies.startCameraEvents();
+
+  await tryAndroidLaunchSession();
 
   runApp(const CameraControllerApp());
 }

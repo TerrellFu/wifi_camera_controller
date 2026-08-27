@@ -66,7 +66,8 @@ class _WebPreviewHostState extends State<WebPreviewHost> {
               ),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
+                  // Tight around the phone — browser window is sized ~phone+chrome.
+                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
                   child: ClipRect(
                     child: Center(
                       child: FittedBox(

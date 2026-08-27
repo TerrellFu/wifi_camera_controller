@@ -2,6 +2,18 @@
     <!-- RTSP / Camera AP network access -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+    <!-- SSID read + Wi‑Fi join (Android 6–12). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <!-- Wi‑Fi join without location (Android 13+). -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"/>
+    <!-- Keep radio/CPU awake while RTSP is open (phone PSM after minutes). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
 
     <application
         android:label="wifi_camera_controller"

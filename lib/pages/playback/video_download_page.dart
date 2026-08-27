@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/app_dependencies.dart';
+import '../../app/routes.dart';
 import '../../app/theme.dart';
 import '../../data/playback_memory_cache.dart';
 import '../../models/video_download.dart';
@@ -10,8 +11,8 @@ import '../../models/video_model.dart';
 
 /// Full-screen download progress — covers the Playback list while active.
 ///
-/// Pops with the Bridge media [playUrl] on success, or `null` on cancel/error
-/// dismiss.
+/// On success: [pushReplacement] to the player so the list never flashes.
+/// On cancel/error dismiss: pops with `null`.
 class VideoDownloadPage extends StatefulWidget {
   const VideoDownloadPage({super.key, this.video});
 
@@ -26,6 +27,7 @@ class _VideoDownloadPageState extends State<VideoDownloadPage> {
   String? _error;
   Timer? _poll;
   var _started = false;
+  var _openingPlayer = false;
 
   VideoFile? get _video {
     if (widget.video != null) return widget.video;
@@ -58,7 +60,7 @@ class _VideoDownloadPageState extends State<VideoDownloadPage> {
 
     final cached = PlaybackMemoryCache.playUrlFor(video.remotePath);
     if (cached != null && cached.isNotEmpty) {
-      if (mounted) Navigator.of(context).pop(cached);
+      await _openPlayer(video, cached);
       return;
     }
 
@@ -69,7 +71,7 @@ class _VideoDownloadPageState extends State<VideoDownloadPage> {
       setState(() => _status = status);
       if (status.done && status.playUrl != null) {
         PlaybackMemoryCache.markDownloaded(video.remotePath, status.playUrl!);
-        Navigator.of(context).pop(status.playUrl);
+        await _openPlayer(video, status.playUrl!);
         return;
       }
       if (status.failed) {
@@ -106,14 +108,24 @@ class _VideoDownloadPageState extends State<VideoDownloadPage> {
             video.remotePath,
             next.playUrl!,
           );
+          await _openPlayer(video, next.playUrl!);
         }
-        Navigator.of(context).pop(next.playUrl);
       }
     } catch (error) {
       if (!mounted) return;
       _poll?.cancel();
       setState(() => _error = error.toString());
     }
+  }
+
+  /// Replace download with player — list stays under the stack, no flash.
+  Future<void> _openPlayer(VideoFile video, String playUrl) async {
+    if (_openingPlayer || !mounted) return;
+    _openingPlayer = true;
+    await Navigator.of(context).pushReplacementNamed(
+      AppRoutes.player,
+      arguments: PlaybackPlayArgs(video: video, playUrl: playUrl),
+    );
   }
 
   void _cancel() {
@@ -147,89 +159,93 @@ class _VideoDownloadPageState extends State<VideoDownloadPage> {
           ),
         ),
         body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 28),
-            child: Column(
-              children: [
-                const Spacer(flex: 2),
-                const Icon(
-                  Icons.download_rounded,
-                  size: 56,
-                  color: AppColors.accent,
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  _error != null ? 'Download failed' : 'Downloading…',
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  video?.remotePath.split('/').last ?? '',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 28),
-                if (_error != null)
-                  Text(
-                    _error!,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.redAccent,
-                      fontSize: 13,
-                    ),
-                  )
-                else ...[
-                  LinearProgressIndicator(
-                    // Avoid indeterminate mode: polling setState restarts the
-                    // sweep animation every tick until total size is known.
-                    value: status == null
-                        ? 0.0
-                        : (status.total <= 0 ? 0.0 : progress),
-                    backgroundColor: AppColors.border,
+          child: Semantics(
+            label: _error != null ? 'Download failed' : 'Downloading',
+            container: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: Column(
+                children: [
+                  const Spacer(flex: 2),
+                  const Icon(
+                    Icons.download_rounded,
+                    size: 56,
                     color: AppColors.accent,
-                    minHeight: 10,
-                    borderRadius: BorderRadius.circular(5),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 20),
                   Text(
-                    status == null
-                        ? 'Starting…'
-                        : status.total <= 0
-                            ? (status.received > 0
-                                ? 'Receiving…  ${status.sizeLabel}'
-                                : 'Starting…')
-                            : '$pct%  ·  ${status.sizeLabel}',
+                    _error != null ? 'Download failed' : 'Downloading…',
                     style: const TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 14,
+                      color: AppColors.textPrimary,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Time  ${status?.elapsedLabel ?? '00:00'}',
+                    video?.remotePath.split('/').last ?? '',
+                    textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: AppColors.textSecondary,
-                      fontSize: 14,
+                      fontSize: 13,
                     ),
                   ),
-                ],
-                const Spacer(flex: 3),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton(
-                    onPressed: _cancel,
-                    child: Text(_error != null ? 'Close' : 'Cancel'),
+                  const SizedBox(height: 28),
+                  if (_error != null)
+                    Text(
+                      _error!,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.redAccent,
+                        fontSize: 13,
+                      ),
+                    )
+                  else ...[
+                    LinearProgressIndicator(
+                      // Avoid indeterminate mode: polling setState restarts the
+                      // sweep animation every tick until total size is known.
+                      value: status == null
+                          ? 0.0
+                          : (status.total <= 0 ? 0.0 : progress),
+                      backgroundColor: AppColors.border,
+                      color: AppColors.accent,
+                      minHeight: 10,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      status == null
+                          ? 'Starting…'
+                          : status.total <= 0
+                              ? (status.received > 0
+                                  ? 'Receiving…  ${status.sizeLabel}'
+                                  : 'Starting…')
+                              : '$pct%  ·  ${status.sizeLabel}',
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Time  ${status?.elapsedLabel ?? '00:00'}',
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
+                  const Spacer(flex: 3),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: _cancel,
+                      child: Text(_error != null ? 'Close' : 'Cancel'),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 24),
-              ],
+                  const SizedBox(height: 24),
+                ],
+              ),
             ),
           ),
         ),

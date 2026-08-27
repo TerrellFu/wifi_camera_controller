@@ -38,17 +38,16 @@ void main() {
     controller.dispose();
   });
 
-  test('exit sends Exit_Adjust:', () async {
+  test('enter sends Adjust:Enter', () async {
     final camera = MockCameraService();
     final controller = WindowAdjustController(cameraService: camera);
 
     await controller.enter();
-    await controller.exit();
-    expect(camera.lastAdjustParam, 'Exit_Adjust:');
+    expect(camera.lastAdjustParam, 'Adjust:Enter');
     controller.dispose();
   });
 
-  test('double exit sends Exit_Adjust: only once', () async {
+  test('exit without adjust skips Adjust:Exit', () async {
     final camera = MockCameraService();
     final controller = WindowAdjustController(cameraService: camera);
     var exitCalls = 0;
@@ -57,9 +56,55 @@ void main() {
     };
 
     await controller.enter();
+    await controller.exit();
+    expect(exitCalls, 0);
+    expect(camera.lastAdjustParam, 'Adjust:Enter');
+    controller.dispose();
+  });
+
+  test('exit after adjust sends Adjust:Exit', () async {
+    final camera = MockCameraService();
+    final controller = WindowAdjustController(cameraService: camera);
+
+    await controller.enter();
+    controller.onDirectionDown(AdjustDirection.left);
+    await controller.onDirectionUp();
+    await controller.exit();
+    expect(camera.lastAdjustParam, 'Adjust:Exit');
+    controller.dispose();
+  });
+
+  test('re-enter after light exit skips second Adjust:Enter', () async {
+    final camera = MockCameraService();
+    final controller = WindowAdjustController(cameraService: camera);
+    var enterCalls = 0;
+    camera.onEnterWindowAdjust = () {
+      enterCalls++;
+    };
+
+    await controller.enter();
+    await controller.exit();
+    expect(enterCalls, 1);
+
+    await controller.enter();
+    expect(enterCalls, 1);
+    controller.dispose();
+  });
+
+  test('double exit after adjust sends Adjust:Exit only once', () async {
+    final camera = MockCameraService();
+    final controller = WindowAdjustController(cameraService: camera);
+    var exitCalls = 0;
+    camera.onExitWindowAdjust = () {
+      exitCalls++;
+    };
+
+    await controller.enter();
+    controller.onDirectionDown(AdjustDirection.left);
+    await controller.onDirectionUp();
     await Future.wait([controller.exit(), controller.exit()]);
     expect(exitCalls, 1);
-    expect(camera.lastAdjustParam, 'Exit_Adjust:');
+    expect(camera.lastAdjustParam, 'Adjust:Exit');
     controller.dispose();
   });
 

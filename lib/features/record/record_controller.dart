@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../data/playback_memory_cache.dart';
 import '../../events/camera_event.dart';
 import '../../events/camera_event_type.dart';
 import '../../services/camera_service.dart';
@@ -108,20 +109,28 @@ class RecordController extends ChangeNotifier
     _lastFilePath = null;
     _setRecordState(RecordState.idle);
     final live = _live;
-    if (live == null || live.isPreviewing) return;
+    if (live == null) return;
 
-    // Video may already be visible (stream playing) while live.state is still
-    // catching up — never block Feature enter / REC controls on preview.
-    if (live.streamManager.state == VideoStreamState.playing) {
+    if (live.isPreviewing) {
+      if (!live.isPreviewReady) {
+        // ignore: avoid_print
+        print('Record: previewing but stale — recover');
+        unawaited(live.startPreview());
+      }
+      return;
+    }
+
+    // Already warmed on Home — attach UI without blocking Feature enter.
+    if (live.isPreviewReady ||
+        live.streamManager.state == VideoStreamState.playing) {
       unawaited(live.startPreview());
       return;
     }
 
     try {
-      await live.startPreview().timeout(const Duration(seconds: 8));
+      await live.startPreview().timeout(const Duration(seconds: 12));
     } on TimeoutException {
-      // Preview can keep warming; Record UI must still become usable.
-      unawaited(live.startPreview());
+      // Leave the in-flight RTSP open. A second startPreview() dual-pulls :554.
     }
   }
 
@@ -143,7 +152,8 @@ class RecordController extends ChangeNotifier
         _recordState != RecordState.error) {
       await _waitUntilIdle();
     }
-    // Leave preview running for other modes; RecordPage may stop on dispose.
+    // RTSP stays up across Record ↔ Window. App route/lifecycle releases it
+    // when leaving live pages or backgrounding (so Chrome is not a 2nd pull).
   }
 
   @override
@@ -155,6 +165,7 @@ class RecordController extends ChangeNotifier
           _errorMessage = null;
           _setRecordState(RecordState.recording);
         }
+        break;
       case CameraEventType.recordComplete:
         if (_recordState == RecordState.stopping ||
             _recordState == RecordState.recording) {
@@ -163,8 +174,19 @@ class RecordController extends ChangeNotifier
             _lastFilePath = '$param';
           }
           _errorMessage = null;
+          // Force Playback to re-LS (Bridge also invalidates listing on stop).
+          PlaybackMemoryCache.invalidateIndex();
           _setRecordState(RecordState.idle);
         }
+        break;
+      case CameraEventType.stateChange:
+        // Mode only — Record start/stop is driven by starting_video_record /
+        // video_record_complete (see CameraModeManager).
+        break;
+      case CameraEventType.batteryChange:
+        break;
+      case CameraEventType.connectionLost:
+        break;
       case CameraEventType.unknown:
         break;
     }
@@ -177,6 +199,20 @@ class RecordController extends ChangeNotifier
     _setRecordState(RecordState.starting);
     try {
       await _camera.startRecord();
+      // Bridge only returns after it observed `starting_video_record` on TCP.
+      // Prefer SSE → FeatureManager for the transition; if the UI is still in
+      // `starting` (SSE lag), apply the same transition from command success.
+      if (_recordState == RecordState.starting) {
+        // ignore: avoid_print
+        print('Record: apply starting_video_record from command success');
+        onCameraEvent(
+          const CameraEvent(
+            msgId: 7,
+            type: CameraEventType.recordStarting,
+            rawType: 'starting_video_record',
+          ),
+        );
+      }
       _scheduleMockStarting();
     } catch (error) {
       _errorMessage = error.toString();
@@ -196,6 +232,20 @@ class RecordController extends ChangeNotifier
       final path = await _camera.stopRecord();
       if (path != null && path.isNotEmpty) {
         _lastFilePath = path;
+      }
+      // Bridge waits for `video_record_complete` when possible. SSE should
+      // already have moved UI to idle; command success covers SSE lag.
+      if (_recordState == RecordState.stopping) {
+        // ignore: avoid_print
+        print('Record: apply video_record_complete from command success');
+        onCameraEvent(
+          CameraEvent(
+            msgId: 7,
+            type: CameraEventType.recordComplete,
+            rawType: 'video_record_complete',
+            param: _lastFilePath,
+          ),
+        );
       }
       _scheduleMockComplete();
     } catch (error) {

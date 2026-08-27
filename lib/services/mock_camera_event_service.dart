@@ -57,6 +57,7 @@ class MockCameraEventService implements CameraEventService {
     if (event != null) emit(event);
   }
 
+  @override
   void dispose() {
     _controller.close();
   }
