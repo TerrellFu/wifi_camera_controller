@@ -1,0 +1,21 @@
+# Web Media Bridge — local config (Windows)
+#
+# Input:  Camera-X1 RTSP
+# Output: WebRTC for Chrome (MediaMTX) + status HTTP for Flutter
+
+input:
+  rtsp_url: "rtsp://192.168.42.1/live"
+  rtsp_transport: "tcp"
+
+output:
+  host: "127.0.0.1"
+  # Flutter polls this for bridge health
+  status_port: 8090
+  # MediaMTX WebRTC reader (embedded by WebVideoPlayerAdapter)
+  webrtc_port: 8889
+  path: "live"
+
+mediamtx:
+  # Pinned release used by start_media_bridge.ps1
+  version: "1.12.2"
+  api_port: 9997

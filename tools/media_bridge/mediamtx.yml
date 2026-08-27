@@ -1,0 +1,29 @@
+﻿logLevel: info
+logDestinations: [stdout]
+
+api: yes
+apiAddress: :9997
+
+rtsp: no
+rtmp: no
+hls: no
+srt: no
+
+webrtc: yes
+webrtcAddress: :8889
+webrtcEncryption: no
+webrtcAllowOrigin: '*'
+# Bind ICE to loopback IPv4 only. "localhost" hostnames in candidates break Chrome ICE.
+webrtcLocalUDPAddress: 127.0.0.1:8189
+webrtcLocalTCPAddress: 127.0.0.1:8189
+webrtcIPsFromInterfaces: no
+webrtcAdditionalHosts: [127.0.0.1]
+
+paths:
+  live:
+    source: rtsp://127.0.0.1:63876/live
+    rtspTransport: tcp
+    # Pull only while Chrome has a WebRTC viewer.
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 15s
+    sourceOnDemandCloseAfter: 60s

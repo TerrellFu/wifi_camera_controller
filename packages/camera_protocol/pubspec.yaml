@@ -1,0 +1,13 @@
+name: camera_protocol
+description: >
+  Shared Camera-X1 TCP JSON protocol (session, commands, playback, heartbeat).
+  Used by the Windows HTTP Bridge and by Flutter Android/desktop via
+  ProtocolCameraService (camera_protocol_io; no Bridge on the phone).
+publish_to: "none"
+version: 0.1.0
+
+environment:
+  sdk: ^3.5.0
+
+dev_dependencies:
+  lints: ^5.0.0
